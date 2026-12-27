@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<title>VanePlan · Beam tube design</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#16313a;--grey:#526976;--teal:#00796b;--rule:#d6e0e0;--paper:#edf2f2;--rust:#ae4616;--mint:#ddf6ee}
+body{margin:0;color:var(--ink);font:14px/1.48 Arial,Helvetica,sans-serif;background:var(--paper);font-variant-numeric:tabular-nums}
+header,.row,.tools,.heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{background:#102e36;color:white;padding:13px max(3%,(100vw - 1510px)/2);border-bottom:3px solid #54cbb4}
+.logo{display:flex;align-items:center;gap:10px;font-size:21px;letter-spacing:-.6px}
+.logo small{font-size:11px;letter-spacing:1.5px;color:#99ddd4;border-left:1px solid #52717b;padding-left:14px;margin-left:4px}
+.tools{gap:7px;justify-content:flex-start}
+button,label.file{color:inherit;cursor:pointer;border:1px solid #c7d7d7;border-radius:6px;padding:8px 12px;font:600 13px/1.25 Arial;background:#fff}
+button:hover,label.file:hover{background:#e8f4f2;border-color:#629a90;color:#075e57}
+header button,header label.file{background:transparent;color:#e3f3f1;border-color:#526c73}
+button:disabled{opacity:.42;cursor:default}
+.primary{background:#007568;color:white;border-color:#00695e}
+.primary:hover{background:#07574f;color:#fff}
+main{width:min(1510px,94%);margin:0 auto}
+.heading{padding:21px 0 16px}
+h1,h2,h3,p{margin:0}
+h1{font-size:25px;line-height:1.2;letter-spacing:-.7px}
+h2{font-size:16px;letter-spacing:-.25px}
+h3,.cap{font-size:11px;letter-spacing:1.25px;font-weight:bold;text-transform:uppercase;color:var(--grey)}
+small,.hint{font-size:12px;color:var(--grey)}
+.heading p{margin-top:5px;color:var(--grey);font-size:13px}
+.pill{background:var(--mint);color:#006655;padding:5px 9px;border-radius:6px;font-size:12px;font-weight:bold}
+.warn{color:#943b0d;background:#fff0dd}
+.cols{display:grid;grid-template-columns:308px minmax(0,1fr);align-items:start;gap:18px}
+.panel,aside{border-radius:11px;border:1px solid var(--rule);background:white;box-shadow:0 2px 3px #153d3f05;min-width:0}
+aside .row,details{padding:14px 16px}
+aside .row,details:not(:last-child){border-bottom:1px solid var(--rule)}
+summary{font-weight:600;cursor:pointer;list-style-position:inside}
+summary::marker{color:var(--teal)}
+.info{font-size:12px;line-height:1.5;color:var(--grey);margin-top:9px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;margin-top:12px}
+label{font-size:12px;color:#435b65;display:block}
+input,textarea{font:14px/1.35 ui-monospace,Consolas,monospace;width:100%;border:1px solid #c8d6d9;border-radius:5px;padding:7px 8px;color:#12333c;background:#f9fbfb;margin-top:4px}
+input:focus,button:focus-visible,summary:focus-visible{outline:2px solid #148c7b;outline-offset:1px}
+input[type=number]{appearance:textfield;-moz-appearance:textfield}
+input::-webkit-inner-spin-button{appearance:none}
+.suffix{position:relative}
+.suffix span{position:absolute;right:8px;top:11px;color:#5a7078;font-size:12px;pointer-events:none}
+.suffix input{padding-right:36px}
+.stack{display:grid;gap:14px;min-width:0}
+.panel{padding:16px 18px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.stats>div+div{border-left:1px solid var(--rule);padding-left:16px}
+.stats strong{display:block;font:600 clamp(21px,1.9vw,29px)/1.4 Arial;letter-spacing:-.7px;margin:3px 0 0}
+.stats span{font-size:13px;letter-spacing:0;font-weight:400;color:var(--grey)}
+.diagram{background:#12333c;border-color:#12333c;color:white;padding:17px 18px 12px}
+.diagram .hint{color:#b4cfce}
+.diagram svg{display:block;width:100%;height:auto;overflow:visible}
+#svgbox{margin:5px 0}
+.legend{color:#eaf4f5;display:flex;gap:17px;flex-wrap:wrap;font-size:12px}
+.legend i{display:inline-block;width:11px;height:8px;border-radius:2px;background:var(--c);margin-right:5px}
+.split{display:grid;grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);gap:14px}
+table{width:100%;border-collapse:collapse;font-size:12px;text-align:right;margin-top:9px;white-space:nowrap}
+th,td{padding:7px 5px}
+th{font-size:11px;color:var(--grey);font-weight:600;background:#f1f5f5}
+td{font-variant-numeric:tabular-nums;border-bottom:1px solid #e8eded}
+th:first-child,td:first-child{text-align:left}
+tbody tr:last-child td{border-bottom:0}
+tr.active{background:#e2f5ef;color:#006359;font-weight:bold}
+tr.active button{color:white;background:#007568}
+td input{padding:5px;margin:0;text-align:right;width:68px;font-size:12px}
+td button,.minor{padding:5px 8px;font-size:12px}
+td button{min-width:28px}
+td.bad{color:#993808;background:#ffecd9}
+td .bar{display:inline-block;vertical-align:middle;background:#e3edeb;width:38px;height:5px;border-radius:5px;overflow:hidden;margin-right:6px}
+.bar i{display:block;background:var(--teal);height:5px}
+#note,#error{padding:11px 15px;border-radius:7px;font-size:13px;line-height:1.45}
+#error{background:#ffeee6;color:#933600;border:1px solid #e7ae89}
+#note{background:#e1eeec;border-left:3px solid var(--teal)}
+#note.warn{background:#fff0dd;border-color:#cd6636}
+#note:empty{display:none}
+.scroll{overflow:auto}
+details.panel{padding:14px 18px}
+details.panel p{margin:9px 0;color:#3d5962;font-size:13px;max-width:95ch}
+footer{padding:20px 0 30px;font-size:12px;color:var(--grey)}
+#foot{border-top:1px solid var(--rule);margin-top:11px;padding-top:10px;font-size:12px;color:var(--grey)}
+[hidden]{display:none!important}
+@media(max-width:1250px){.split{grid-template-columns:1fr}.cols{grid-template-columns:280px minmax(0,1fr)}.stats .cap{font-size:10px}.panel{padding:13px}.stats>div+div{padding-left:8px}}
+@media(max-width:900px){.cols{grid-template-columns:1fr}aside .grid{grid-template-columns:repeat(3,minmax(0,1fr))}header{padding:12px 3%}.heading{padding:16px 0}.stats strong{font-size:22px}#svgbox{overflow-x:auto}#svgbox svg{min-width:625px}.heading .tools{width:100%}.heading .primary{flex-grow:1}}
+@media(max-width:580px){.stats,aside .grid{grid-template-columns:1fr 1fr}.stats>div:nth-child(3){border:0;padding:0}.logo small{font-size:10px}.tools{gap:5px}button,label.file{font-size:12px;padding:7px 9px}.legend{gap:8px}.panel{padding:11px}.row{gap:6px}h1{font-size:22px}td input{width:60px}}
+@media print{body{background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}.cols,.split{display:block}.tools,button,#manual,header,aside,.hint,#method{display:none}.panel{margin:8px 0;break-inside:avoid}main{width:100%}#printcase{display:block!important;white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px}}
+
+#probe{color:#d5f7ef;border-color:#629a90;background:#194551;font-size:12px;padding:5px 8px}
+#probe[disabled]{display:none}
+#probe:hover{background:#215865}
+#probe[aria-pressed=true]{color:#102e36;background:#ffd479}
+#tolerance{color:#345663;font-size:13px;border-top:1px solid var(--rule);padding-top:10px;margin-top:8px}
+@media(max-width:900px){#inputs details{padding:10px 14px}.heading .tools{position:relative}.cols{gap:10px}}
+@media print{
+ @page{size:A4;margin:11mm}
+ body{font-size:11px}
+ .stack,.cols,.split{display:block}
+ #results[hidden]{display:none}
+ .heading{padding:0 0 6px}
+ .panel{padding:9px 12px;margin:6px 0}
+ .stats{grid-template-columns:repeat(4,1fr)}
+ #svgbox{overflow:visible}
+ #svgbox svg{min-width:0;width:95%;margin:auto}
+ .heading p,.split .info,#method,#probe,#inspect,footer,.scroll td:last-child:has([data-rm]){display:none}
+ #compare button{display:inline;padding:0;background:transparent;color:inherit;border:0}
+ #printcase{display:block!important;line-height:1.55;border-top:1px solid #ccc;padding-top:9px}
+ .panel h2{font-size:14px}
+ .stats strong{font-size:18px}
+ .panel .info, #foot, #note, #tolerance, .legend{font-size:10px;line-height:1.3}
+ .scroll{overflow:visible}
+ table{margin-top:5px}
+ td, th{padding:3px 4px;font-size:11px}
+ td input{padding:0;border:0;font:inherit;background:white}
+ #compare td{font-size:11px}
+ #note{padding:6px 12px}
+ #foot,#tolerance{padding-top:5px;margin-top:4px}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="logo"><svg width="38" height="28" viewBox="0 0 40 30" aria-hidden="true"><path d="M1 3H39M1 27H39M10 3V10M30 3V10M10 27V20M30 27V20" stroke="#88e3ce" stroke-width="3"/><path stroke="#fff" stroke-width="2" d="M0 15H40"/></svg><b>VanePlan</b><small>OPTICAL DESIGN &nbsp; / &nbsp; 0.2</small></div>
+<div class="tools"><button id="reset">Reset example</button><button id="load">Open JSON</button><input id="file" type="file" accept=".json" hidden><button id="save">Save design</button><button id="print">Print</button></div>
+</header>
+<main>
+<div class="heading"><div><h1>Beam tube workspace</h1><p id="subtitle">Synthetic example · Straight circular tube · All calculations stay on this device</p></div>
+<div class="tools"><button id="csv">Vane CSV</button><button id="dxf">Section DXF</button><button id="solve" class="primary">Optimise layout &nbsp; →</button></div></div>
+<div class="cols">
+<aside id="inputs"><div class="row"><h2>Design inputs</h2><small>Radii in mm</small></div>
+<details open><summary>Tube &amp; visibility disks</summary><div class="grid" id="tube"></div><p class="info">A and B define the two regions that may see the wall. They do not stop the beam.</p></details>
+<details open><summary>Gaussian beam</summary><div class="grid" id="beam"></div><p class="info">Waist radius at 1/e² intensity. Clipping is a single-plane limit. Angles are radial bounds about the pivot.</p></details>
+<details id="mech"><summary>Manufacturing &amp; alignment</summary><div class="grid" id="tol"></div><p class="info">All ± values are absolute bounds. Reserve is extra radial clearance beyond the protected beam. Web is the minimum remaining radial width.</p></details>
+<details id="searchOpts" open><summary>Search constraints</summary><div class="grid" id="search"></div>
+<label style="margin-top:10px">Keep-out intervals in mm<input id="exclude" placeholder="e.g. 50:75, 120:130" autocomplete="off"></label>
+<p class="info">Equal interior station spacing. Keep-outs apply to the entire vane including position tolerance.</p></details>
+</aside>
+<div class="stack">
+<div id="error" role="alert" hidden></div>
+<div id="results" class="stack">
+<div class="panel stats" id="stats"></div>
+<section class="panel diagram">
+<div class="row"><h2>Axial section</h2><button id="probe" aria-pressed="false">Show example path</button><span class="hint" id="scale"></span></div>
+<div id="svgbox"></div>
+<div class="legend"><span><i style="--c:#52e0ca"></i>Beam radius</span><span><i style="--c:#93bde6"></i>Protected envelope</span><span><i style="--c:#ffd479"></i>Vane</span><span><i style="--c:#ff855e"></i>Shared wall</span><span><i style="--c:#8297a2"></i>Keep-out</span></div>
+<div class="hint" id="inspect" style="margin-top:9px">Move over the section to inspect the beam. Drag a numbered handle to move a vane.</div>
+</section>
+<div id="note"></div>
+<div class="split">
+<section class="panel"><div class="row"><h2>Vane schedule</h2><span class="pill" id="state"></span></div>
+<div class="scroll"><table><thead><tr><th>ID</th><th>z (mm)</th><th>Bore R</th><th>Clearance</th><th>Clip (ppm)</th><th></th></tr></thead><tbody id="schedule"></tbody></table></div>
+<div class="tools" id="manual" style="margin-top:9px"><button id="plus" class="minor">+ Add vane</button><button id="size" class="minor">Resize bores</button><button id="undo" class="minor">Undo edit</button></div>
+<div class="info">Edit z or radius to check a fixed design. Moving a vane keeps its bore. Resize to recalculate minimum bores.</div>
+</section>
+<section class="panel"><div class="row"><h2>Compare counts</h2><small id="cases"></small></div><div class="scroll"><table><thead><tr><th>Vanes</th><th>Nominal</th><th>Bound</th><th>Gap</th></tr></thead><tbody id="compare"></tbody></table></div>
+<div class="info">Select a count to inspect its best layout. All lengths are in mm. A negative gap means shadow overlap.</div></section>
+</div>
+<section class="panel"><div class="row"><h2>Common wall visibility</h2><span id="intervalLabel" class="hint"></span></div>
+<div id="intervals" class="info"></div><div id="tolerance"></div><div id="foot"></div></section>
+</div>
+<details class="panel" id="method"><summary>How to interpret this design</summary>
+<p><b>Start with the actual light path.</b> Use one straight free-space segment and a circular ideal Gaussian beam. Set the origin at A, with B at positive z. Enter the beam offset bound at the pointing pivot and use the smallest available tube radius. For a return path, evaluate its beam separately and check the same fixed layout.</p>
+<p><b>Search.</b> Optimise enumerates permitted layouts. Each bore is rounded up on the radius grid after allowing for beam walk, pointing, thickness, axial position, decentre, radius tolerance and reserve. The first count with zero bounded visibility is selected when possible. Otherwise the smallest exposed length wins. Change inputs and optimise again or use Check fixed layout to keep chosen dimensions.</p>
+<p><b>Clipping.</b> A disk containing all but the requested fraction of the undisturbed Gaussian must fit at every plane through the vane. The table shows conservative single-plane bounds with worst-case displacement. Clearance includes reserve. These bounds cannot be added to predict throughput or interference after diffraction.</p>
+<p><b>Visibility.</b> The example path uses nominal geometry and is available when a nominal common span exists. Orange spans are portions of the cylindrical wall that may see both end disks through all intervening bores. One reflection there could link the disks. The bound uses a larger concentric bore and the portion of the thickness guaranteed to remain in place. Zero excludes that wall path in the model. Direct paths, vane faces, mount gaps, scattering power, multiple bounces, diffraction and phase noise require further analysis.</p>
+<p><b>Pointing limit.</b> This is the largest radial pointing error that still meets the extra reserve with all other assumptions fixed. The model caps the search at 100 mrad.</p><p><b>Export.</b> Save design includes the fixed layout in the JSON file. The DXF contains the two inner wall lines and vane cross-sections at nominal scale in mm. Review tolerances before CAD use. This is a geometric screening tool for early design.</p>
+</details>
+<pre id="printcase" hidden></pre>
+</div>
+</div>
+<footer>VanePlan 0.2.0 &nbsp; · &nbsp; Firoz Khan &nbsp; · &nbsp; MIT license &nbsp; · &nbsp; Local calculations only. Save a JSON file before closing.</footer>
+</main>
+<script id="physics">
+'use strict';
+const defaults = {length:320,radius:10,port_a:4,port_b:5,wavelength_nm:1064,waist:2.2,waist_z:80,
+ offset:.25,pivot_z:0,pointing_mrad:.6,clip_ppm:.1,thickness:1,radial_tol:.05,decenter:.1,
+ axial_tol:.2,reserve:.15,radius_step:.05,min_web:.5,end_gap:10,spacing:25,grid:19,max_vanes:4,exclude:[]};
+function check(ok,msg){if(!ok)throw Error(msg)}
+const finite=x=>Number.isFinite(x)&&Math.abs(x)<=1e9;
+function model(input){
+ check(input&&typeof input==='object'&&!Array.isArray(input)&&Object.keys(input).every(k=>Object.hasOwn(defaults,k)),'Unknown design fields.');
+ const d={...defaults,...input}, L=d.length, R=d.radius;
+ check(Object.keys(d).every(k=>k==='exclude'||finite(d[k])),'Enter all numeric values within ±1e9.');
+ check(Math.min(L,R,d.waist,d.wavelength_nm,d.radius_step)>=1e-6,'Length, radius, waist, wavelength and radius step must be positive.');
+ check(Math.PI*d.waist>=10*d.wavelength_nm*1e-6,'Divergence exceeds 0.1 rad. Check waist and wavelength.');
+ check(Math.min(d.port_a,d.port_b)>0&&Math.max(d.port_a,d.port_b)<=R,'Both visibility disks must fit inside the tube.');
+ check(d.clip_ppm>=1e-12&&d.clip_ppm<1e6&&d.pointing_mrad>=0&&d.pointing_mrad<=100,'Check clipping limit and pointing range.');
+ check(Math.min(d.offset,d.thickness,d.radial_tol,d.decenter,d.axial_tol,d.reserve,d.min_web,d.end_gap,d.spacing)>=0,'Tolerances, spacing, margins and thickness must be nonnegative.');
+ check(d.axial_tol<=d.thickness/2,'Axial tolerance must be at most half the thickness.');
+ check(Number.isInteger(d.grid)&&d.grid>=1&&d.grid<=100&&Number.isInteger(d.max_vanes)&&d.max_vanes>=1&&d.max_vanes<=Math.min(8,d.grid),'Use 1–100 grid stations and 1–8 vanes within the grid count.');
+ check(Array.isArray(d.exclude)&&d.exclude.every(p=>Array.isArray(p)&&p.length===2&&p.every(finite)&&p[0]>=0&&p[1]>=p[0]&&p[1]<=L),'Check keep-out intervals. Use start:end within the tube.');
+ const zR=Math.PI*d.waist**2/(d.wavelength_nm*1e-6), factor=Math.sqrt(-Math.log(d.clip_ppm*1e-6)/2);
+ const width=z=>d.waist*Math.hypot(1,(z-d.waist_z)/zR);
+ const walk=z=>d.offset+Math.abs(z-d.pivot_z)*Math.tan(d.pointing_mrad/1000);
+ const env=z=>walk(z)+factor*width(z);
+ check(Math.max(env(0),env(L))+d.reserve<=R,'Beam plus reserve exceeds tube radius. Review beam size, pointing or tube ID.');
+ const pad=d.thickness/2+d.axial_tol, radial=d.radial_tol+d.decenter;
+ const bore=z=>d.radius_step*Math.ceil((Math.max(env(z-pad),env(z+pad))+d.reserve+radial)/d.radius_step);
+ const usable=z=>z>pad&&z+pad<L&&z-pad>=d.end_gap&&z+pad<=L-d.end_gap&&d.exclude.every(([a,b])=>z+pad<a||z-pad>b);
+ const fits=a=>a+radial<R&&R-a-radial>=d.min_web-1e-12;
+ const sep=x=>x>0&&x>=Math.max(d.spacing,2*pad)-1e-12;
+ // The projected slope intervals must intersect for every previous face.
+ function thresholds(rings,port,h){
+   const history=[[0,port]],out=[0];
+   let edge=0;
+   for(const [z,a] of rings){
+     for(const face of [z-h,z+h]){
+       for(const [z0,a0] of history)edge=Math.max(edge,face+(R-a)*(face-z0)/(a+a0));
+       history.push([face,a]);
+     }
+     out.push(edge);
+   }
+   return out;
+ }
+ function visibility(layout,bounded){
+   const h=d.thickness/2-(bounded?d.axial_tol:0);
+   const rings=layout.map(([z,a])=>[z,a+(bounded?radial:0)]);
+   const left=thresholds(rings,d.port_a,h);
+   const right=thresholds(rings.map(([z,a])=>[L-z,a]).reverse(),d.port_b,h).reverse();
+   const spans=[];let total=0,gap=-Infinity;
+   left.forEach((start,i)=>{
+     const end=L-right[i];gap=Math.max(gap,end-start);
+     if(end>start){spans.push([start,end]);total+=end-start}
+   });
+   return {total,gap,spans};
+ }
+ function evaluate(layout){
+   check(Array.isArray(layout)&&layout.length<=100,'Expected at most 100 vanes.');
+   const rows=layout.map((pair,i)=>{
+     check(Array.isArray(pair)&&pair.length===2&&pair.every(finite),'Expected numeric z and radius pairs.');
+     const [z,a]=pair;
+     check(usable(z)&&fits(a)&&a>radial,'Vane '+(i+1)+' violates the bore, web, end or keep-out constraints.');
+     check(!i||sep(z-layout[i-1][0]),'Check station order, spacing and vane thickness.');
+     const ends=[z-pad,z+pad],margin=a-radial-Math.max(...ends.map(env));
+     const k=Math.max(0,Math.min(...ends.map(x=>(a-radial-walk(x))/width(x))));
+     return {z,bore:a,diameter:2*a,margin,clip_bound_ppm:1e6*Math.exp(-2*k*k),width:width(z),required:bore(z)};
+   });
+   const v=visibility(layout,true), n=visibility(layout,false);
+   return {vanes:rows,nominal_mm:n.total,nominal_spans:n.spans,exposed_bound_mm:v.total,spans:v.spans,
+     signed_gap_mm:v.gap,clearance_ok:rows.every(r=>r.margin>=d.reserve-1e-12)};
+ }
+ const candidates=Array.from({length:d.grid},(_,i)=>L*(i+1)/(d.grid+1)).filter(z=>usable(z)&&fits(bore(z))).map(z=>[z,bore(z)]);
+ function optimize(){
+   const n=candidates.length;
+   let comb=1,sum=1;
+   for(let k=1;k<=Math.min(n,d.max_vanes);k++){comb=comb*(n-k+1)/k;sum+=comb}
+   check(sum<=150000.00001,'Over 150,000 potential subsets. Reduce station or vane count.');
+   const best=[],counts=Array(d.max_vanes+1).fill(0);
+   function visit(layout,next){
+     const k=layout.length,v=visibility(layout,true),b=best[k];counts[k]++;
+     if(!b||v.total<b.total-1e-9||(Math.abs(v.total-b.total)<=1e-9&&v.gap<b.gap-1e-9))
+       best[k]={...v,layout};
+     if(k<d.max_vanes)for(let i=next;i<n;i++){
+       if(!k||sep(candidates[i][0]-layout[k-1][0]))visit([...layout,candidates[i]],i+1);
+     }
+   }
+   visit([],0);
+   return best.map((b,k)=>({...evaluate(b.layout),count:k,searched:counts[k]}));
+ }
+ return {d,L,R,width,env,walk,bore,pad,radial,usable,sep,fits,candidates,evaluate,optimize,zR,factor};
+}
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const groups={
+ tube:[['length','Length'],['radius','Inner radius'],['port_a','Disk A radius'],['port_b','Disk B radius']],
+ beam:[['wavelength_nm','Wavelength','nm'],['waist','Waist radius'],['waist_z','Waist z'],['clip_ppm','Clip per plane','ppm'],['offset','Pivot offset'],['pivot_z','Pivot z'],['pointing_mrad','Pointing','mrad'],['reserve','Extra reserve']],
+ tol:[['thickness','Thickness'],['axial_tol','Axial ±'],['radial_tol','Bore radius ±'],['decenter','Decentre'],['radius_step','Radius step'],['min_web','Min. web']],
+ search:[['grid','Grid stations',''],['max_vanes','Max. vanes',''],['spacing','Min. pitch'],['end_gap','End clearance']]
+};
+for(const [id,items] of Object.entries(groups))for(const [key,name,unit='mm'] of items)
+ $(id).insertAdjacentHTML('beforeend','<label>'+name+'<div class="suffix"><input id="'+key+'" type="number" step="any" aria-label="'+name+'"><span>'+unit+'</span></div></label>');
+$('solve').insertAdjacentHTML('beforebegin','<button id="fixed">Check fixed layout</button>');
+const format=(v,n=3)=>Number(v.toFixed(n)).toString();
+const short=v=>v===0?'0':(Math.abs(v)<.001?v.toExponential(2):format(v,5));
+const positions=res=>res.vanes.map(v=>[v.z,v.bore]);
+let m,current,layout=[],frontier=[],chosen=-1,historyStack=[],example=true,drag=null;
+const exportsUI=['csv','dxf','print','save'];
+function guard(fn){
+ try{fn();$('error').hidden=true}
+ catch(e){$('error').textContent=e.message;$('error').hidden=false}
+}
+function numberOf(el){check(el.value.trim()!==''&&finite(Number(el.value)),'Complete all numeric fields.');return Number(el.value)}
+function read(){
+ const d={};
+ for(const k of Object.keys(defaults))if(k!=='exclude')d[k]=numberOf($(k));
+ const text=$('exclude').value.trim();
+ d.exclude=text?text.split(',').map(p=>p.split(':').map(s=>s.trim()?Number(s):NaN)):[];
+ return d;
+}
+function setFields(d){
+ for(const [k,v] of Object.entries(d))$(k).value=k==='exclude'?v.map(p=>p.join(':')).join(', '):v;
+}
+function stale(){
+ example=false;
+ $('results').hidden=true;$('error').hidden=false;
+ $('error').textContent='Inputs changed. Optimise again or check the current hardware against the new inputs.';
+ $('subtitle').textContent='Edited inputs · Results paused';
+ exportsUI.forEach(k=>$(k).disabled=true);
+}
+$('inputs').addEventListener('input',stale);
+function applyModel(next,rows,fixed){
+ let index=-1,plan=fixed;
+ if(fixed===undefined){
+   index=rows.reduce((best,row,i)=>row.exposed_bound_mm<rows[best].exposed_bound_mm-1e-9?i:best,0);
+   plan=positions(rows[index]);
+ }
+ const res=next.evaluate(plan);
+ m=next;current=res;layout=plan;frontier=rows;chosen=index;historyStack=[];
+ $('results').hidden=false;exportsUI.forEach(k=>$(k).disabled=false);
+ render();
+}
+function solve(d,manual){
+ const next=model(d);
+ applyModel(next,manual===undefined?next.optimize():[],manual);
+}
+function edit(newLayout,index=-1,save=true){
+ const res=m.evaluate(newLayout);
+ if(save)historyStack.push([layout,chosen]);
+ layout=newLayout;chosen=index;current=res;if(index<0)example=false;render();
+}
+function start(){example=true;if(innerWidth<=900)document.querySelectorAll('aside details').forEach(el=>el.open=false);setFields(defaults);solve(defaults)}
+$('reset').onclick=()=>guard(start);
+$('solve').onclick=()=>guard(()=>solve(read()));
+$('fixed').onclick=()=>guard(()=>solve(read(),layout));
+$('size').onclick=()=>guard(()=>edit(layout.map(([z])=>[z,m.bore(z)])));
+$('undo').onclick=()=>guard(()=>{const [prev,idx]=historyStack.pop();edit(prev,idx,false)});
+$('plus').onclick=()=>guard(()=>{
+ const allowed=m.candidates.filter(([z])=>layout.every(([other])=>m.sep(Math.abs(z-other))));
+ check(allowed.length,'No additional feasible grid station. Try a finer grid or less restrictive spacing.');
+ const score=p=>m.evaluate([...layout,p].sort((a,b)=>a[0]-b[0])).exposed_bound_mm;
+ const extra=allowed.reduce((a,b)=>score(a)<=score(b)?a:b);
+ edit([...layout,extra].sort((a,b)=>a[0]-b[0]));
+});
+function status(){
+ const r=current, s=$('note'),open=r.exposed_bound_mm>1e-9;
+ const noPlan=!layout.length&&chosen===0;
+ s.className=(!r.clearance_ok||open||noPlan)?'warn':'';
+ s.textContent=!r.clearance_ok?'Below required clearance. Inspect the highlighted vanes or resize the bores.':
+ noPlan&&frontier.length===1?'No feasible grid stations. Check tube radius, beam envelope, web and keep-outs.':
+ open?'A single wall scatter could connect the end disks. Inspect the orange spans or try another layout.':
+ r.signed_gap_mm>=-1e-9?'Shadows meet at grazing incidence. There is no appreciable overlap margin.':
+ 'The two end disks share no visible cylindrical wall in this model. Check vane faces, diffraction and multiple bounces separately.';
+}
+function render(){
+ const r=current,d=m.d,n=r.vanes.length,ok=r.clearance_ok;
+ $('subtitle').textContent=(example?'Synthetic example':'Local design')+' · Straight circular tube · All calculations stay on this device';
+ $('state').textContent=chosen<0?'Fixed layout':'Grid optimum';
+ $('state').className='pill'+(chosen<0?' warn':'');
+ const stats=[['Vanes',n,'',chosen<0?'Fixed hardware':m.candidates.length+' viable stations'],
+  ['Shared wall',r.exposed_bound_mm<.01?short(r.exposed_bound_mm):format(r.exposed_bound_mm,2),'mm','Bound with tolerances'],
+  ['Min. clearance',n?short(Math.min(...r.vanes.map(v=>v.margin))):'—','mm','Required ≥ '+d.reserve+' mm'],
+  ['Max. clip bound',n?short(Math.max(...r.vanes.map(v=>v.clip_bound_ppm))):'—','ppm','Per plane ≤ '+d.clip_ppm+' ppm']];
+ $('stats').innerHTML=stats.map(([a,b,c,e])=>'<div><div class="cap">'+a+'</div><strong>'+b+' <span>'+c+'</span></strong><small>'+e+'</small></div>').join('');
+ $('schedule').innerHTML=r.vanes.map((v,i)=>'<tr><td>V'+(i+1)+'</td>'+
+ [v.z,v.bore].map((x,j)=>'<td><input aria-label="Vane '+(i+1)+(j?' radius':' position')+'" type="number" step="any" data-i="'+i+'" data-j="'+j+'" value="'+Number(x.toPrecision(14))+'"></td>').join('')+
+ '<td class="'+(v.margin<d.reserve-1e-12?'bad':'')+'">'+short(v.margin)+'</td><td class="'+(v.clip_bound_ppm>d.clip_ppm+1e-12?'bad':'')+'">'+short(v.clip_bound_ppm)+'</td><td><button data-rm="'+i+'" aria-label="Remove vane '+(i+1)+'">×</button></td></tr>').join('')||'<tr><td colspan="6">Bare tube</td></tr>';
+ $('cases').textContent=frontier.length?frontier.reduce((s,x)=>s+x.searched,0).toLocaleString('en-US')+' layouts':'No search yet';
+ $('compare').innerHTML=frontier.map((v,i)=>'<tr class="'+(i===chosen?'active':'')+'"><td><button data-idx="'+i+'" aria-label="Select '+i+' vanes">'+i+'</button></td><td>'+format(v.nominal_mm,2)+'</td><td><span class="bar"><i style="width:'+100*v.exposed_bound_mm/d.length+'%"></i></span>'+format(v.exposed_bound_mm,2)+'</td><td>'+short(v.signed_gap_mm)+'</td></tr>').join('')||'<tr><td colspan="4">Optimise to compare alternatives.</td></tr>';
+ $('intervalLabel').textContent='Nominal '+short(r.nominal_mm)+' mm   /   Bound '+short(r.exposed_bound_mm)+' mm';
+ $('intervals').textContent=r.spans.length?'Bounded z intervals in mm  •  '+r.spans.map(([a,b])=>short(a)+'–'+short(b)).join('   /   '):'No common interval. Largest signed gap '+short(r.signed_gap_mm)+' mm.';
+ $('foot').textContent='Rayleigh range '+short(m.zR/1000)+' m   ·   Envelope '+short(m.factor)+' × w plus beam walk   ·   Worst radial allowance '+short(d.decenter+d.radial_tol)+' mm';
+ $('printcase').textContent='VanePlan 0.2.0   /   Input record (mm unless stated)\n'+Object.entries(d).map(([k,v])=>k+'='+JSON.stringify(v)).join('  ·  ');
+ let tilt=.1,stop='model limit';
+ for(const [id,z,b] of [['Tube',0,d.radius],['Tube',d.length,d.radius],
+      ...r.vanes.flatMap((v,i)=>[v.z-m.pad,v.z+m.pad].map(z=>['V'+(i+1),z,v.bore-m.radial]))]){
+   const free=b-d.reserve-d.offset-m.factor*m.width(z);
+   const lever=Math.abs(z-d.pivot_z);
+   const limit=free<0?-1:(lever===0?Infinity:Math.atan(free/lever));
+   if(limit<tilt){tilt=limit;stop=id}
+ }
+ $('tolerance').textContent=tilt<0?'The reserve fails even at zero pointing error. Change the bore, beam or alignment budget.':
+ 'Pointing limit with reserve   ·   '+short(tilt*1000)+' mrad   ·   Limited by '+stop+
+ '   ·   Headroom '+short(tilt*1000-d.pointing_mrad)+' mrad';
+ $('probe').disabled=!r.nominal_spans.length;
+ if($('probe').disabled)showRay=false;
+ $('probe').setAttribute('aria-pressed',String(showRay));
+ $('probe').textContent=showRay?'Hide example path':'Show example path';
+ $('inspect').textContent=showRay?'Dashed lines show one feasible path via the longest nominally shared wall span. Intensity is unknown.':'Move over the section to inspect the beam. Drag a numbered handle to move a vane.';
+ $('undo').disabled=!historyStack.length;$('size').disabled=!n;
+ $('dxf').disabled=!ok;
+ status();draw();
+}
+$('compare').onclick=e=>{const i=e.target.dataset.idx;if(i!==undefined)guard(()=>edit(positions(frontier[+i]),+i))};
+$('schedule').onclick=e=>{const i=e.target.dataset.rm;if(i!==undefined)guard(()=>edit(layout.filter((_,k)=>k!==+i)))};
+$('schedule').onchange=e=>{
+ const input=e.target,i=+input.dataset.i,j=+input.dataset.j;
+ guard(()=>{const q=layout.map(p=>[...p]);q[i][j]=numberOf(input);edit(q)});
+ if(input.isConnected)input.value=layout[i][j];
+};
+let showRay=false;
+$('probe').onclick=()=>{showRay=!showRay;render()};
+function pathEnds(u,plan,d){
+ function port(x,faces,p){
+   let lo=-p,hi=p;
+   for(const [z,r] of faces)if(z<x){
+     lo=Math.max(lo,(-r*x-d.radius*z)/(x-z));
+     hi=Math.min(hi,(r*x-d.radius*z)/(x-z));
+   }
+   return (lo+hi)/2;
+ }
+ const faces=plan.flatMap(([z,a])=>[[z-d.thickness/2,a],[z+d.thickness/2,a]]);
+ return [port(u,faces,d.port_a),port(d.length-u,faces.map(([z,a])=>[d.length-z,a]),d.port_b)];
+}
+const left=63,right=929,cy=152,wall=95;
+function draw(){
+ const {d,L,R}=m,X=z=>left+(right-left)*z/L,Y=r=>cy-wall*r/R;
+ const txt=(x,y,msg,c='#b9d1d6',sz=13)=>'<text x="'+x+'" y="'+y+'" text-anchor="middle" fill="'+c+'" font-size="'+sz+'">'+msg+'</text>';
+ const rect=(x,y,w,h,fill)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+fill+'"/>';
+ const line=(x,y,x2,y2,c,w=1)=>'<line x1="'+x+'" y1="'+y+'" x2="'+x2+'" y2="'+y2+'" stroke="'+c+'" stroke-width="'+w+'"/>';
+ let svg='<svg viewBox="0 0 990 305" xmlns="http://www.w3.org/2000/svg" aria-label="Axial section with numbered vanes and protected Gaussian beam"><defs><pattern id="stripes" patternUnits="userSpaceOnUse" width="8" height="8"><path d="M0 8 L8 0" stroke="#90a5af" stroke-width="2" opacity=".55"/></pattern></defs>';
+ for(let k=0;k<=10;k++){
+   let x=X(L*k/10);
+   svg+=line(x,Y(R)-3,x,Y(-R)+8,'#315058')+txt(x,278,format(L*k/10,2));
+ }
+ for(let k=-2;k<=2;k++){
+   const y=Y(k*R/2);
+   svg+=line(left,y,right,y,'#35535b')+txt(28,y+4,format(k*R/2,2));
+ }
+ svg+=txt(28,32,'r / mm')+txt(496,302,'z / mm');
+ for(const [a,b] of d.exclude)svg+=rect(X(a),Y(R),X(b)-X(a),wall*2,'url(#stripes)');
+ const axis=Array.from({length:161},(_,i)=>L*i/160);
+ if(d.pivot_z>0&&d.pivot_z<L)axis.push(d.pivot_z);
+ if(d.waist_z>0&&d.waist_z<L)axis.push(d.waist_z);
+ axis.sort((a,b)=>a-b);
+ function band(fn,c,f){
+   const pts=axis.map(z=>X(z)+','+Y(fn(z))).concat(axis.map(z=>X(z)+','+Y(-fn(z))).reverse());
+   return '<polygon points="'+pts.join(' ')+'" fill="'+f+'" stroke="'+c+'" stroke-width="1.7"/>';
+ }
+ svg+=band(m.env,'#93bde6','#224864')+band(m.width,'#52e0ca','#126765');
+ svg+='<path d="M63 152H929" stroke="#9cd8d0" stroke-dasharray="6 6" opacity=".8"/>';
+ for(const sign of [-1,1]){
+   const y=Y(sign*R);
+   svg+=line(left,y,right,y,'#94adb1',5);
+   for(const [a,b] of current.spans)svg+=line(X(a),y,X(b),y,'#ff855e',8);
+ }
+ svg+=line(left,Y(d.port_a),left,Y(-d.port_a),'#e6f5f4',5)+line(right,Y(d.port_b),right,Y(-d.port_b),'#e6f5f4',5)+txt(47,157,'A','#fff')+txt(946,157,'B','#fff');
+ current.vanes.forEach((v,i)=>{
+   const x=X(v.z),w=Math.max(3,X(d.thickness)-left),col=v.margin+1e-12<d.reserve?'#ff8b67':'#ffd479';
+   svg+='<g data-id="'+i+'" style="touch-action:none;cursor:ew-resize"><title>V'+(i+1)+' · z '+short(v.z)+' mm · Ø '+short(v.diameter)+' mm</title>';
+   svg+=rect(x-9,6,18,44,'transparent')+line(x,32,x,57,col,1.3)+rect(x-w/2,Y(R),w,Y(v.bore)-Y(R),col)+rect(x-w/2,Y(-v.bore),w,Y(-R)-Y(-v.bore),col);
+   svg+='<circle cx="'+x+'" cy="22" r="13" fill="'+col+'"/>'+txt(x,27,i+1,'#112f39',14)+'</g>';
+ });
+ if(showRay&&current.nominal_spans.length){
+   const [lo,hi]=current.nominal_spans.reduce((a,b)=>a[1]-a[0]>=b[1]-b[0]?a:b);
+   const mid=(lo+hi)/2,[ya,yb]=pathEnds(mid,layout,d);
+   svg+='<polyline stroke="#fff1d2" fill="none" stroke-width="2.2" stroke-dasharray="6 4" points="'+left+','+Y(ya)+' '+X(mid)+','+Y(R)+' '+right+','+Y(yb)+'"/>';
+   svg+='<circle cx="'+X(mid)+'" cy="'+Y(R)+'" r="5" fill="#ff855e" stroke="white"/>';
+ }
+ $('scale').textContent='ID '+short(2*R)+' mm · Independent axis scales';
+ $('svgbox').innerHTML=svg+'</svg>';
+}
+function cursorZ(e){
+ const b=$('svgbox').querySelector('svg').getBoundingClientRect();
+ return Math.min(m.L,Math.max(0,((e.clientX-b.left)*990/b.width-left)/(right-left)*m.L));
+}
+$('svgbox').onpointerdown=e=>{
+ const node=e.target.closest('[data-id]');if(!node)return;
+ e.preventDefault();drag={index:+node.dataset.id,old:layout,was:chosen,origin:e.clientX};
+ $('svgbox').setPointerCapture(e.pointerId);
+};
+$('svgbox').onpointermove=e=>{
+ const z=cursorZ(e);
+ $('inspect').textContent='z '+format(z,2)+' mm   ·   w '+short(m.width(z))+' mm   ·   Beam walk ≤ '+short(m.walk(z))+' mm   ·   Protected radius '+short(m.env(z))+' mm';
+ if(!drag)return;
+ if(!drag.moved && Math.abs(e.clientX-drag.origin)<1)return;drag.moved=true;
+ const q=drag.old.map(p=>[...p]); const rect=$('svgbox').querySelector('svg').getBoundingClientRect();const dz=(e.clientX-drag.origin)*990/rect.width*m.L/(right-left);q[drag.index][0]=Math.round((q[drag.index][0]+dz)*100)/100;
+ try{current=m.evaluate(q);layout=q;chosen=-1;draw()}catch(err){$('inspect').textContent=err.message}
+};
+function drop(e){
+ if(!drag)return;
+ if(e.type==='pointercancel'){layout=drag.old;current=m.evaluate(layout);chosen=drag.was}
+ else if(layout!==drag.old){historyStack.push([drag.old,drag.was]);example=false}
+ drag=null;render();
+}
+$('svgbox').onpointerup=drop;$('svgbox').onpointercancel=drop;
+function download(file,data,type){
+ const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');
+ a.href=url;a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+$('save').onclick=()=>download('vaneplan-case.json',JSON.stringify({version:1,design:m.d,layout},null,2),'application/json');
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value='';
+ try{
+   check(file.size<1000000,'Input file exceeds 1 MB.');
+   const x=JSON.parse(await file.text());
+   check(x&&x.design&&Object.keys(x).every(k=>['version','design','layout'].includes(k))&&(x.version===1||x.version===undefined),'Expected a VanePlan v1 design file.');
+   const next=model(x.design);
+   if(x.layout!==undefined)next.evaluate(x.layout);
+   const rows=x.layout===undefined?next.optimize():[];
+   example=false;setFields(next.d);applyModel(next,rows,x.layout);$('error').hidden=true;
+ }catch(err){$('error').textContent='Could not load file. '+err.message;$('error').hidden=false}
+};
+$('csv').onclick=()=>{
+ const rows=current.vanes.map((v,i)=>[i+1,v.z,v.bore,v.diameter,m.d.thickness,v.width,v.margin,v.clip_bound_ppm,v.margin+1e-12>=m.d.reserve?'PASS':'FAIL'].map(x=>typeof x==='number'?Number(x.toPrecision(14)):x).join(','));
+ download('vaneplan-schedule.csv',['id,z_mm,bore_radius_mm,diameter_mm,thickness_mm,w_mm,clearance_mm,clip_bound_ppm,clearance_check',...rows].join('\r\n')+'\r\n','text/csv');
+};
+$('dxf').onclick=()=>{
+ const list=[0,'SECTION',2,'HEADER',9,'$ACADVER',1,'AC1015',9,'$INSUNITS',70,4,0,'ENDSEC',0,'SECTION',2,'ENTITIES'];
+ let id=256;
+ const line=(layer,x,y,u,v)=>list.push(0,'LINE',5,(id++).toString(16),100,'AcDbEntity',8,layer,100,'AcDbLine',10,x,20,y,30,0,11,u,21,v,31,0);
+ for(const sign of [1,-1]){
+   const y=sign*m.R;line('WALL',0,y,m.L,y);
+   for(const [z,r] of layout){
+     const x=z-m.d.thickness/2,u=z+m.d.thickness/2,v=r*sign;
+     line('VANE',x,y,x,v);
+     if(u>x){line('VANE',x,v,u,v);line('VANE',u,v,u,y);line('VANE',u,y,x,y)}
+   }
+ }
+ list.push(0,'ENDSEC',0,'EOF');
+ download('vaneplan-section.dxf',list.join('\r\n')+'\r\n','application/dxf');
+};
+$('print').onclick=()=>window.print();
+start();
+</script>
+</body></html>

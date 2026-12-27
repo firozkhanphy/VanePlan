@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaneplan"
-version = "0.1.0"
-description = "Constrained baffle vane selection from weighted optical ray paths"
+version = "0.2.0"
+description = "Beam tube design, common wall visibility and weighted ray baffle optimization"
 authors = [{name = "Firoz Khan"}]
 license = "MIT"
 readme = "README.md"
@@ -17,9 +17,10 @@ plot = ["matplotlib>=3.7"]
 
 [project.scripts]
 vaneplan = "vaneplan:main"
+vaneplan-beam = "beamtube:main"
 
 [project.urls]
 Repository = "https://github.com/firozkhanphy/VanePlan"
 
 [tool.setuptools]
-py-modules = ["vaneplan"]
+py-modules = ["vaneplan", "beamtube"]

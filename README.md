@@ -1,12 +1,50 @@
 # VanePlan
 
-**Where should I place a limited number of baffle vanes?** VanePlan selects circular stops that intercept the largest combined weight of unwanted ray paths while keeping a specified field clear. It counts a ray only once, even when several vanes intercept it.
+**Design circular baffles for laser beam tubes and optical instruments.** Size the openings, find wall sections visible from both ends, and test whether a layout still clears the beam after allowing for alignment and manufacturing errors.
 
-Created by **Firoz Khan** with development assistance from OpenAI Codex. Python 3.10+ · MIT · Version 0.1.0
+Created by **Firoz Khan** with development assistance from OpenAI Codex. Version 0.2.0 · MIT
+
+[Download the offline workspace](https://github.com/firozkhanphy/VanePlan/raw/refs/heads/main/VanePlan.html) · [Engineering guide](BEAM_TUBE.md) · [Change history](CHANGELOG.md)
+
+![VanePlan workspace showing a synthetic three-vane design, an example wall scatter path and alternative vane counts.](workspace.png)
+
+## Start with the beam tube
+
+Download [VanePlan.html](VanePlan.html) and open the saved file in a modern browser. It works offline without Python or external services. Use approved local storage for sensitive designs. All bundled numbers are synthetic.
+
+1. Select **3** in **Compare counts**, then **Show example path**. The dashed line connects the two end regions through a patch of visible wall.
+2. Choose **4**. The common wall interval disappears. The limiting bore has almost no extra pointing headroom beyond the specified reserve.
+3. Change **Pointing** to 1.0 mrad and use **Check fixed layout**. Then choose **Optimise layout** to see how restoring beam clearance changes wall visibility.
+4. Save the design as JSON for a repeatable check. Export the vane schedule or a DXF axial section for mechanical review.
+
+The two end disks define visibility regions, not physical beam stops. The result is a geometric screen. A zero shared length does not quantify scattered power, diffraction or phase noise.
+
+| Design question | Tool | Result |
+| --- | --- | --- |
+| What minimum holes protect the laser beam? | Offline workspace or `vaneplan-beam` | Bore schedule and clipping bounds |
+| Can a single wall scatter link two regions? | Offline workspace or `vaneplan-beam` | Axial intervals and tolerance bound |
+| Which stops intercept exported unwanted rays? | `vaneplan` or the ray API | Fraction of baseline ray weight surviving |
+
+## Python installation
+
+From a local copy of this repository, with Python 3.10 or later, run
+
+```sh
+python -m pip install .
+vaneplan-beam --demo
+vaneplan --demo
+python -m unittest -v
+```
+
+See the [beam tube guide](BEAM_TUBE.md) for formulas, parameter definitions, fixed-layout JSON, model limitations and a connection to the ray engine. The independent Python and offline calculations are compared in the test suite when Node.js is available.
+
+## Weighted ray paths
+
+**Where should I place a limited number of baffle vanes?** VanePlan selects circular stops that intercept the largest combined weight of unwanted ray paths while keeping a specified field clear. It counts a ray only once, even when several vanes intercept it.
 
 ![A three-vane baffle with its protected beam and independent validation results.](benchmark.png)
 
-## Design example
+### Ray example
 
 The example uses a 200 mm long specular cylinder of radius 30 mm, a 12 mm radius pupil, ±2° science field and 0.5 mm radial clearance. Candidate planes are spaced every 10 mm from 10 to 190 mm. Selected vanes must be at least 25 mm apart.
 
@@ -19,7 +57,7 @@ The example uses a 200 mm long specular cylinder of radius 30 mm, a 12 mm radius
 
 The best pair leaves out the best single vane. Selecting the strongest individual stations can waste space on redundant ray interception. The three-vane result also shows why a zero in a finite ray set needs independent verification. Values in the table are rounded. Use the full-precision output for further simulation.
 
-## Reproduce and inspect
+### Reproduce and inspect
 
 ```sh
 python -m pip install ".[plot]"
@@ -31,7 +69,7 @@ python -m unittest -v
 
 The demo uses design seed 13 and validation seed 91. The small CSV examples illustrate file conversion and overlap on four toy paths. They are separate from the simulated cylinder.
 
-## Bring ray histories from a non-sequential trace
+### Bring ray histories from a non-sequential trace
 
 1. Trace the unbaffled system. Filter unwanted paths that reach your detector and express every segment in the same Cartesian frame with the pupil at z = 0. The baffle tube runs along +z. Export each complete path in travel order, separating split branches into unique IDs. Repeat the final detected power or statistical weight on every vertex of a path.
 2. Convert your export to the header `ray_id,weight,x_mm,y_mm,z_mm` shown in [paths.csv](paths.csv). The adapter expects straight segments between vertices. It finds interpolated radial crossings, keeping the outermost crossing on a return path. Use a fresh output filename.
@@ -50,7 +88,7 @@ print(residual(r, w, bores, plans[-1]["indices"]))  # 0.1 for this toy case
 
 Already have plane crossings? Supply a CSV like [rays.csv](rays.csv). The first header cell is `weight`, followed by increasing station coordinates in mm. Each row gives the detected ray weight and its maximum radial coordinate at each plane. A missed plane uses zero. All bores are radii. Confirm that each vane extends radially to the housing and that paths lie within it.
 
-## What is optimized
+### What is optimized
 
 An ideal thin, opaque vane blocks a path when its crossing radius is at least the bore radius. In a straight unpowered tube the geometric clear radius is pupil radius + z tan(field half-angle) + margin. Choose a positive margin to pass edge rays. Given fixed bores, enumerate every allowed station subset at each count and minimize the surviving weight divided by the unbaffled weight. This is exact for the supplied finite ray table and candidate grid. Ties use the first lexicographic subset. The default cap is 100,000 subsets before spacing exclusions.
 
