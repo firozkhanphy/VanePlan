@@ -168,6 +168,22 @@ class Transfer(unittest.TestCase):
         )
         self.assertAlmostEqual(row["margin_mm"], analyse(d)["min_margin_mm"])
 
+    def test_equal_area_comparison(self):
+        from bench import apply_candidate
+
+        d = demo()
+        rows = sweep(d, 0, [15], [0.95, 1.05], order=9, compare=True)
+        self.assertEqual(len(rows), 6)
+        for row in rows:
+            p = apply_candidate(d.plates[0], row)
+            area = (4 if p.opening == "box" else math.pi) * math.prod(p.hole)
+            self.assertAlmostEqual(area, 50 * math.pi * row["scale"] ** 2)
+            result = analyse(replace(d, plates=(p,)), 9)
+            self.assertAlmostEqual(
+                row["remaining_mw"], result["pairs"][0]["remaining_mw"]
+            )
+            self.assertAlmostEqual(row["margin_mm"], result["min_margin_mm"])
+
     def test_two_receivers(self):
         d = demo()
         d = replace(d, receivers=d.receivers + (replace(d.receivers[0], name="B"),))

@@ -430,7 +430,7 @@ def clearance(beam, plate, precision=0.002):
         margin = dist - beam.envelope(s)
         best = min(best, float(margin.min()))
         lower = float(margin.min()) - lip * half
-        if lip * half <= precision or len(s) >= 32768:
+        if lower >= best or lip * half <= precision or len(s) >= 32768:
             break
         s = s[margin - lip * half <= best]
         half /= 2
@@ -516,7 +516,40 @@ def analyse(scene, order=12, seed=17, draw=0):
     }
 
 
-def sweep(scene, index, angles, scales=(1.0,), order=12, seed=17, axis="az"):
+def variants(plate, compare):
+    """Match local open area at each scale. Keep the aspect ratio except on a circle."""
+    u, v = plate.hole
+    if plate.opening == "solid":
+        return [("solid", u, v)]
+    name = "circle" if plate.opening == "ellipse" and u == v else plate.opening
+    shapes = [(name, u, v)]
+    if not compare:
+        return shapes
+    area = (4 if name == "box" else math.pi) * u * v
+    r = math.sqrt(area / math.pi)
+    if name != "circle":
+        shapes.append(("circle", r, r))
+    if name != "box":
+        ratio = math.sqrt(math.pi) / 2
+        shapes.append(("box", ratio * u, ratio * v))
+    elif u != v:
+        ratio = 2 / math.sqrt(math.pi)
+        shapes.append(("ellipse", ratio * u, ratio * v))
+    return shapes
+
+
+def apply_candidate(plate, row):
+    return replace(
+        plate,
+        **{row["axis"]: row["degrees"]},
+        opening="ellipse" if row["shape"] == "circle" else row["shape"],
+        hole=(row["half_u_mm"], row["half_v_mm"]),
+    )
+
+
+def sweep(
+    scene, index, angles, scales=(1.0,), order=12, seed=17, axis="az", compare=False
+):
     """Rank the selected plate on a finite pose and opening grid for one receiver."""
     if not 0 <= index < len(scene.plates) or not scene.plates[index].enabled:
         raise ValueError("Select an enabled baffle.")
@@ -539,7 +572,8 @@ def sweep(scene, index, angles, scales=(1.0,), order=12, seed=17, axis="az"):
     plate = scene.plates[index]
     angles, scales = list(angles), list(scales)
     numbers(angles + scales)
-    if not 1 <= len(angles) * len(scales) <= 500 or min(scales) <= 0:
+    shapes = variants(plate, compare)
+    if not 1 <= len(angles) * len(scales) * len(shapes) <= 500 or min(scales) <= 0:
         raise ValueError("Use 1–500 combinations and positive scales.")
     if plate.opening == "solid" and scales != [1.0]:
         raise ValueError("Use a single scale of 1 for a solid.")
@@ -562,20 +596,24 @@ def sweep(scene, index, angles, scales=(1.0,), order=12, seed=17, axis="az"):
             "No illuminated reference samples remain with the selected plate removed."
         )
     rows = []
-    for angle, scale in product(angles, scales):
+    for angle, scale, (shape, u, v) in product(angles, scales, shapes):
+        candidate = {
+            "axis": axis,
+            "degrees": angle,
+            "scale": scale,
+            "shape": shape,
+            "half_u_mm": u * scale,
+            "half_v_mm": v * scale,
+        }
         try:
-            p = replace(
-                plate, **{axis: angle}, hole=tuple(float(x * scale) for x in plate.hole)
-            )
+            p = apply_candidate(plate, candidate)
         except ValueError:
             continue
         margin = min(fixed_margin, min(clearance(beam, p) for beam in beams))
         amount = float(w[np.isinf(first_hit(p, a, b))].sum())
         rows.append(
             {
-                "axis": axis,
-                "degrees": angle,
-                "scale": scale,
+                **candidate,
                 "margin_mm": margin,
                 "clear": margin >= 0,
                 "remaining_mw": amount,
@@ -618,6 +656,9 @@ def main():
     )
     parser.add_argument("--axis", choices=("az", "el", "roll"), default="az")
     parser.add_argument("--scales", type=float, nargs="+", default=[1.0])
+    parser.add_argument(
+        "--compare-openings", action="store_true", help="Include area-matched openings"
+    )
     parser.add_argument("--csv", type=Path, help="Write the sweep table")
     args = parser.parse_args()
     try:
@@ -632,7 +673,14 @@ def main():
         if args.sweep:
             i = [p.name for p in scene.plates].index(args.sweep)
             rows = sweep(
-                scene, i, args.angles, args.scales, args.order, args.seed, args.axis
+                scene,
+                i,
+                args.angles,
+                args.scales,
+                args.order,
+                args.seed,
+                args.axis,
+                args.compare_openings,
             )
             result["sweep"] = rows
             if args.csv:

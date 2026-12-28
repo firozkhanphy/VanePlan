@@ -48,6 +48,19 @@ class Desktop(unittest.TestCase):
         w.view.orient(0, 0)
         self.assertFalse(w.grab().isNull())
 
+    def test_shape_change(self):
+        w = self.w
+        w.angles.setText("-10 10 5")
+        w.compare.setChecked(True)
+        w.scan()
+        self.assertEqual(len(w.rows), 45)
+        j = next(
+            i for i, row in enumerate(w.rows) if row["clear"] and row["shape"] == "box"
+        )
+        w.sweep_table.selectRow(j)
+        w.apply_row()
+        self.assertEqual(w.scene.plates[0].opening, "box")
+
     def test_edit_return_and_toggle(self):
         w = self.w
         d = self.ui.Editor(w, w.scene, "plates", 0, w.scene.plates[0])

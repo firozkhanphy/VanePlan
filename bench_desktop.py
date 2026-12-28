@@ -45,6 +45,7 @@ from bench import (
     Plate,
     Source,
     analyse,
+    apply_candidate,
     demo,
     read_scene,
     return_leg,
@@ -383,7 +384,12 @@ class Window(QMainWindow):
         factory.setContentsMargins(0, 5, 0, 0)
         self.axis = combo(["Azimuth", "Elevation", "Roll"])
         self.scales = QLineEdit("0.95  1  1.05")
-        self.scales.setMaximumWidth(130)
+        self.scales.setMaximumWidth(110)
+        self.compare = QCheckBox("Match area")
+        self.compare.setToolTip(
+            "Compare opening shapes at equal local area for each scale"
+        )
+        self.compare.toggled.connect(self.invalidate)
         self.angles = QLineEdit("-45 45 5")
         self.angles.setMaximumWidth(105)
         self.angles.setToolTip("Start, stop and positive step in degrees")
@@ -391,17 +397,26 @@ class Window(QMainWindow):
         factory.addLayout(
             row(
                 self.axis,
-                label("From / to / step °"),
+                label("Start / end / step °"),
                 self.angles,
                 label("Hole scales"),
                 self.scales,
+                self.compare,
                 button("Sweep", self.scan, True),
                 self.apply,
                 button("CSV", self.csv),
             )
         )
         self.sweep_table = table(
-            ["Angle °", "Hole scale", "Margin (mm)", "Received", "Clearance"]
+            [
+                "Shape",
+                "Angle °",
+                "Scale",
+                "U × V half (mm)",
+                "Margin (mm)",
+                "Received",
+                "Clearance",
+            ]
         )
         factory.addWidget(self.sweep_table)
         self.tabs.addTab(panel, "Baffle sweep")
@@ -754,7 +769,13 @@ class Window(QMainWindow):
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
                 self.rows = sweep(
-                    self.scene, i, angles, scales, self.samples(), axis=axis
+                    self.scene,
+                    i,
+                    angles,
+                    scales,
+                    self.samples(),
+                    axis=axis,
+                    compare=self.compare.isChecked(),
                 )
             finally:
                 QApplication.restoreOverrideCursor()
@@ -762,8 +783,10 @@ class Window(QMainWindow):
                 self.sweep_table,
                 [
                     (
+                        r["shape"].capitalize(),
                         f"{r['degrees']:g}",
                         f"{r['scale']:g}",
+                        f"{r['half_u_mm']:.3f} × {r['half_v_mm']:.3f}",
                         f"{r['margin_mm']:+.5f}",
                         power(r["remaining_mw"]) if r["remaining_mw"] else "No hits",
                         "Clear" if r["clear"] else "Review",
@@ -790,9 +813,7 @@ class Window(QMainWindow):
             )
         k, i = self.selection()
         p = self.scene.plates[i]
-        p = replace(
-            p, **{r["axis"]: r["degrees"]}, hole=tuple(x * r["scale"] for x in p.hole)
-        )
+        p = apply_candidate(p, r)
         self.commit(self.scene.change(k, i, p), k, i)
         self.tabs.setCurrentIndex(0)
 
