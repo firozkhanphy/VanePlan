@@ -1,14 +1,37 @@
 # VanePlan
 
-**Design circular baffles for laser beam tubes and optical instruments.** Size the openings, find wall sections visible from both ends, and test whether a layout still clears the beam after allowing for alignment and manufacturing errors.
+**Design tilted baffles on a 3D optical bench.** Place outgoing and return beams, choose a plate geometry and estimate how much diffuse light from a known scatter source reaches a receiver. Compare alternatives while protecting the laser paths.
 
-Created by **Firoz Khan** with development assistance from OpenAI Codex. Version 0.2.0 · MIT
+Created by **Firoz Khan** with development assistance from OpenAI Codex. Version 0.3.0 · MIT
 
-[Download the offline workspace](https://github.com/firozkhanphy/VanePlan/raw/refs/heads/main/VanePlan.html) · [Engineering guide](BEAM_TUBE.md) · [Change history](CHANGELOG.md)
+[Download the Windows desktop project](https://github.com/firozkhanphy/VanePlan/releases/download/v0.3.0/VanePlan-0.3.0-desktop.zip) · [Bench guide](BENCH.md) · [Tube guide](BEAM_TUBE.md) · [Development history](CHANGELOG.md)
 
-![VanePlan workspace showing a synthetic three-vane design, an example wall scatter path and alternative vane counts.](workspace.png)
+![Native VanePlan desktop workspace comparing area-matched openings and baffle tilts](bench.png)
 
-## Start with the beam tube
+## Start with the optical bench
+
+**Windows** — Extract the desktop ZIP and run **Start-VanePlan.cmd**. Install 64-bit Python 3.12 first if needed. The first run downloads Qt and numerical dependencies into a local virtual environment. The editor then runs locally. This is a Python desktop application.
+
+**From source** — In the repository root, use a Python virtual environment and run
+
+```sh
+python -m pip install ".[desktop]"
+vaneplan-desktop
+```
+
+1. Select **Aperture 1**. Open **Baffle sweep**, tick **Match area** and choose **Sweep**. The initial grid tests 171 combinations of angle, shape and size.
+2. Select a clear row, then choose **Apply row**. Check **Beam clearance** for both legs and **Light transfer** for receiver power. Increase **Samples** before comparing weak signals.
+3. Choose **New** to build a different layout. Add components in any orientation, or import a saved 0.2 tube layout to start with its nominal annular plates.
+4. Run `python bench_study.py results` to generate the [eight worked examples](BENCH.md) and comparison tables from source.
+
+The editor evaluates direct transfer from user-defined Lambertian sources through opaque geometry. The beam legs define clearance. They do not generate the scatter automatically. Reflections, baffle scatter, diffraction and coherent coupling require separate analysis. All examples are synthetic.
+
+## Earlier tools
+
+
+![Straight tube workspace](workspace.png)
+
+### Straight tube design
 
 Download [VanePlan.html](VanePlan.html) and open the saved file in a modern browser. It works offline without Python or external services. Use approved local storage for sensitive designs. All bundled numbers are synthetic.
 
