@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaneplan"
-version = "0.2.0"
-description = "Beam tube design, common wall visibility and weighted ray baffle optimization"
+version = "0.3.0"
+description = "3D optical bench modelling, baffle optimization and direct diffuse transfer"
 authors = [{name = "Firoz Khan"}]
 license = "MIT"
 readme = "README.md"
@@ -14,13 +14,18 @@ dependencies = ["numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
+desktop = ["PySide6-Essentials>=6.8,<7"]
 
 [project.scripts]
 vaneplan = "vaneplan:main"
 vaneplan-beam = "beamtube:main"
+vaneplan-bench = "bench:main"
+
+[project.gui-scripts]
+vaneplan-desktop = "bench_desktop:main"
 
 [project.urls]
 Repository = "https://github.com/firozkhanphy/VanePlan"
 
 [tool.setuptools]
-py-modules = ["vaneplan", "beamtube"]
+py-modules = ["vaneplan", "beamtube", "bench", "bench_desktop", "bench_view"]
