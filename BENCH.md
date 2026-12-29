@@ -23,21 +23,21 @@ For a managed workstation, use your approved package source and storage. The num
 
 The protected legs run 260 mm along +X and −X with a 6 mm Y separation. Each starts from the same ideal 1064 nm beam model with a 1.15 mm waist radius and an initial waist station of 95 mm on the outgoing leg. The return generator includes 24 mm of extra propagation. The plate centre is at (118, 0, 0) mm. Its outer dimensions are 62 × 38 mm, its thickness is 2 mm and the ellipse has 10 × 5 mm semi-axes. The source at (251, 19, 1) mm emits 0.8 mW diffusely into its front hemisphere. The receiver at (6, 3, 0) mm has a 6 mm radius.
 
-The grid contains 19 azimuths, three scales and three opening shapes. Of 171 combinations, 93 satisfy the conservative clearance check. The comparison below re-evaluates selected layouts at higher sampling. Bare receiver power is about 475.37 nW.
+The grid contains 19 azimuths, three scales and three opening shapes. Of 171 combinations, 111 satisfy the clearance check (51 of 57 ellipses, up from 33 of 57 under the earlier inscribed-ball ellipse lower bound). The comparison below re-evaluates selected layouts at higher sampling. Bare receiver power is about 475.37 nW.
 
 | Example | Opening | Azimuth | Scale | Power at receiver | Margin after reserve |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 01 · Normal | Ellipse | 0° | 1 | 145.44 nW | +0.501 mm |
-| 02 · Initial scene | Ellipse | +20° | 1 | 106.62 nW | +0.250 mm |
-| 03 · Tilt only | Ellipse | −25° | 1 | 44.22 nW | +0.139 mm |
-| 04 · Tilt and size | Ellipse | −35° | 1.05 | 17.58 nW | +0.069 mm |
-| 05 · Check original size | Ellipse | −35° | 1 | 8.62 nW | −0.195 mm · review |
+| 01 · Normal | Ellipse | 0° | 1 | 145.44 nW | +1.113 mm |
+| 02 · Initial scene | Ellipse | +20° | 1 | 106.62 nW | +0.959 mm |
+| 03 · Tilt only | Ellipse | −40° | 1 | 1.45 nW | +0.319 mm |
+| 04 · Tilt and size | Ellipse | −45° | 1.05 | 0.21 nW | +0.145 mm |
+| 05 · Check original size | Ellipse | −45° | 1 | 0.00 nW (no hits) | −0.209 mm · envelope |
 | 06 · Equal area | Circle | −10° | 1 | 3.05 nW | +0.214 mm |
 | 07 · Equal area | Rectangle | −35° | 1 | 0.80 nW | +0.112 mm |
 
-Compare 01 and 03 to isolate tilt. Compare 04 and 05 to see why a low receiver signal alone can select an unsafe opening. Compare 03, 06 and 07 at the same local area of 50π mm². Their angles differ because each is optimised separately. To isolate shape, enter a single angle such as `0 0 5` and scale `1` with **Match area** checked. Equal area is measured in the plane of the plate. The projected area depends on incidence.
+Compare 01 and 03 to isolate tilt. Compare 04 and 05 to see why a low (or zero-hit) receiver signal alone can select a layout that violates the protected beam envelope: on 05, the Outbound leg breaches only the 0.15 mm reserve (`reserve_exceeded`, raw upper bound +0.092 mm) while the Return leg penetrates the nominal `k·w` contour (`envelope_violation`, raw upper bound −0.057 mm, beam centerline still 3.36 mm from material). Note that the earlier v0.3.0 table reported −35° at scale 1 (8.62 nW) as `−0.195 mm · review`; with exact point-to-ellipse distance, that layout is clear at `+0.599 mm` lower bound (`+0.601 mm` upper bound). Compare 03, 06 and 07 at the same local area of 50π mm²: the tilted ellipse now outperforms the circle (1.45 vs 3.05 nW, with larger margin +0.319 vs +0.214 mm) and narrows the gap to the rectangle (0.80 nW). Their angles differ because each is optimised separately. To isolate shape, enter a single angle such as `0 0 5` and scale `1` with **Match area** checked. Equal area is measured in the plane of the plate. The projected area depends on incidence.
 
-The rectangular result depends strongly on the patch location. Test it by moving the source in Z or adding another patch. The circle leaves more beam margin. A different source map, reserve, tolerance model or coating can change the ranking. The screen omits scatter from the plate itself.
+The rectangular result depends strongly on the patch location. Test it by moving the source in Z or adding another patch. A different source map, reserve, tolerance model or coating can change the ranking. The screen omits scatter from the plate itself.
 
 ### Reproduce the study
 
@@ -52,7 +52,7 @@ python -m unittest -v
 
 The second command prints a JSON report. All power fields ending in `_mw` use milliwatts. Multiply by 10⁶ for nW. The installed command `vaneplan-bench` accepts the same arguments. Example 08 is a separate bench with a right-angle fold, an elevated source, a circular stop and a rolled rectangular opening. Its two legs are prescribed. No mirror is inferred at their joint.
 
-The study ranks at 65,536 samples per pair with seed 17. It then checks selected cases at 4,096, 65,536 and 262,144 samples per pair for scrambled Sobol seeds 17, 21, 59 and 86. The table reports the mean of the largest runs. For case 07 the range across those four runs was 0.790–0.801 nW. The range is a numerical repeatability check, without a statistical coverage guarantee. Change the seed and sample count when checking weak leakage. Zero detected samples only indicate that the sampled paths missed the opening.
+The study ranks at 65,536 samples per pair with seed 17. It then checks selected cases at 4,096, 65,536 and 262,144 samples per pair for scrambled Sobol seeds 17, 21, 59 and 86. The table reports the mean of the largest runs. For case 07 the range across those four runs was 0.790–0.801 nW; for case 04 it was 0.195–0.215 nW; for case 03 it was 1.434–1.468 nW. Case 05 recorded 0.000 nW on all four runs, which only indicates that sampled paths missed the opening at 262,144 samples. The range is a numerical repeatability check, without a statistical coverage guarantee. Change the seed and sample count when checking weak leakage. Zero detected samples only indicate that the sampled paths missed the opening.
 
 ## Component conventions
 
@@ -74,15 +74,21 @@ Open a saved tube JSON containing both `design` and `layout`. The importer maps 
 
 The envelope at station s is the radial offset plus s tan(pointing), the user reserve and k times the Gaussian radius. For tail power fraction f, k = √(−ln f / 2). The Rayleigh range and beam radius follow the [tube guide](BEAM_TUBE.md). Around each point on the leg, enclose the protected transverse disk in a sphere of the same radius. A positive signed margin separates this swept volume from all modelled material.
 
-In plate coordinates, combine the axial distance to the material slab and a lower bound on transverse distance in quadrature. A rectangular boundary uses the maximum coordinate excess. For an ellipse with semi-axes a and b, define D = diag(1/a, 1/b) and m = min(a,b). For a point x outside, m (‖Dx‖ − 1) bounds the distance from below. Inside the opening, solve
+In plate coordinates, combine the axial distance to the material slab and the signed 2D transverse distance in quadrature. A rectangular boundary uses the maximum coordinate excess (exact inside rectangular openings, conservative outside rectangular outer corners). For a circle, signed distance is exact via `hypot(u, v) − R`. For an ellipse with ordered semi-axes a ≥ b and dimensionless coordinates (p, q) = (|u|/a, |v|/a) and r = b/a, the solver handles coordinate axes (including inside the evolute cusp p < 1 − r²) in closed form and reduces general points to the strictly monotone convex normal equation
 
 ```math
-\lVert Dx\rVert^2 + 2r\lVert D^2 x\rVert + r^2/m^2 = 1
+\left(\frac{p}{t + 1}\right)^2 + \left(\frac{r q}{t + r^2}\right)^2 = 1, \qquad t > -r^2.
 ```
 
-for the nonnegative radius r. Every displacement of norm at most r stays in the opening by the triangle and Cauchy–Schwarz inequalities. This estimate can be conservative for eccentric apertures.
+General points are solved with safeguarded Newton updates and geometric bisection fallback across three cancellation-free branches (outside `t > 0`, near-boundary inside `δ = −t ∈ (0, r²/2)` and deep inside `s = t + r² ∈ (0, r²/2]`). Any unconverged point falls back to the finite conservative inscribed-ball lower bound and sets `converged=False` (`stop_reason="ellipse_unconverged"`).
 
-The solver subdivides each finite leg. Distance to the actual solid changes by at most the distance travelled. Over a half-interval h, subtract h times the sum of one and a bound on the envelope slope from the midpoint margin. The slope bound is tan(pointing) + k λ/(π w₀). Retain the smallest lower bound, including discarded intervals. The default local refinement allowance is 0.002 mm, with depth and memory caps. This allowance excludes the conservatism of the spherical and ellipse bounds. A negative margin calls for review. It does not prove a specific clipped power.
+The solver subdivides each finite leg. Distance to the actual solid changes by at most the distance travelled. Over a half-interval h, subtract h times the sum of one and a bound on the envelope slope from the midpoint margin. The slope bound is tan(pointing) + k λ/(π w₀). Retain the smallest lower bound, including discarded intervals. The default local refinement allowance is 0.002 mm, with depth and memory caps (`max_depth=45`, `max_points=32768`).
+
+`clearance_report()` separates three distinct concepts:
+
+- **Conservative clearance bound** (`lower_bound_mm`, status `clear` or `unresolved`): certified lower bound under the sphere-swept beam envelope (with `geometry_bound` distinguishing exact plate distance from the conservative outer-box corner bound or unconverged ellipse fallback, and `gap_mm = upper_bound_mm − lower_bound_mm` recording remaining refinement uncertainty).
+- **Geometric violation** (`reserve_exceeded` when `upper_bound_mm < 0 ≤ raw_upper_bound_mm`; `envelope_violation` when `raw_upper_bound_mm < 0`; `axis_intersects=True` when beam-axis distance reaches zero). A coarse tolerance, early termination (`max_points` / `max_depth`), outer-box corner bound or unconverged ellipse fallback that fails to certify sign is reported as `unresolved`.
+- **Optical clipping loss**: power fraction removed from the beam. `clearance_report()` does **not** compute clipped power; even an `envelope_violation` only marks a geometric excursion past the nominal `k·w(s)` contour. For a single shifted circular stop on an unperturbed Gaussian, use `aperture_loss_ppm()` in [beamtube.py](beamtube.py).
 
 ### Direct scattered power
 
@@ -96,7 +102,7 @@ P_{\rm rec} = \frac{P_{\rm diffuse} R^2}{N}
 
 The Lambertian factor 1/π cancels the π in receiver area. Each segment is transformed to local coordinates, clipped to the axial slab and outer footprint, then tested against the opening interval. A ray can enter a hole and strike its side. Rays that miss the finite outer edge survive. The nearest hit receives the blocked contribution once, even when two shadow regions overlap. The per-baffle metric measures blocked receiver contribution, not total incident load on the baffle.
 
-Analytical tests cover the coaxial point-to-disk fraction R²/(d²+R²), the equivalent disk behind an annular stop, and tilted geometry. Additional tests cover rigid transformations, path reversal, side contacts, nearest-hit accounting, return propagation, JSON import, equal-area shapes and desktop actions. The Windows job runs the launcher and Qt tests offscreen.
+Analytical tests cover the coaxial point-to-disk fraction R²/(d²+R²), the equivalent disk behind an annular stop, and tilted geometry. Additional tests verify `ellipse_signed_distance()` against an independent 60-digit `Decimal` reference across special cases, high eccentricity and near-boundary points, all 57 elliptical sweep candidates, convergence/unresolved fallbacks, circle and rectangular aperture regressions, rigid transformations, path reversal, side contacts, nearest-hit accounting, return propagation, JSON import, equal-area shapes and desktop actions. The Windows job runs the launcher and Qt tests offscreen.
 
 ## Model boundary
 

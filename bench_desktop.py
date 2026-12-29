@@ -560,6 +560,12 @@ class Window(QMainWindow):
                 for x in pairs
             ],
         )
+        status_labels = {
+            "clear": "Clear",
+            "unresolved": "Unresolved",
+            "reserve_exceeded": "Reserve",
+            "envelope_violation": "Envelope",
+        }
         fill(
             self.checks,
             [
@@ -567,7 +573,7 @@ class Window(QMainWindow):
                     x["beam"],
                     x["plate"],
                     f"{x['margin_mm']:+.5f} mm",
-                    "Clear" if x["margin_mm"] >= 0 else "Review",
+                    status_labels.get(x.get("status"), "Review"),
                 )
                 for x in r["checks"]
             ],
@@ -779,6 +785,12 @@ class Window(QMainWindow):
                 )
             finally:
                 QApplication.restoreOverrideCursor()
+            status_labels = {
+                "clear": "Clear",
+                "unresolved": "Unresolved",
+                "reserve_exceeded": "Reserve",
+                "envelope_violation": "Envelope",
+            }
             fill(
                 self.sweep_table,
                 [
@@ -789,7 +801,7 @@ class Window(QMainWindow):
                         f"{r['half_u_mm']:.3f} × {r['half_v_mm']:.3f}",
                         f"{r['margin_mm']:+.5f}",
                         power(r["remaining_mw"]) if r["remaining_mw"] else "No hits",
-                        "Clear" if r["clear"] else "Review",
+                        status_labels.get(r.get("clearance_status"), "Clear" if r["clear"] else "Review"),
                     )
                     for r in self.rows
                 ],
@@ -809,7 +821,7 @@ class Window(QMainWindow):
         r = self.rows[j]
         if not r["clear"]:
             return self.warn(
-                "Insufficient clearance bound. Inspect this case manually."
+                f"Clearance status is {r.get('clearance_status', 'review')}. Inspect this case manually."
             )
         k, i = self.selection()
         p = self.scene.plates[i]
