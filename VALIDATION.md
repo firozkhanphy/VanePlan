@@ -49,6 +49,19 @@ Unless explicitly labelled observed, criteria below are **proposed** for the lis
 4. Keep −35°, scale 1, thickness 2 mm, reserve 0.15 mm, semi-axes 10 and 5 mm fixed. Case 05 gives −0.19547818 mm in v0.3.0 and +0.60077639 mm for the reference return. Preserve the historic clear/review labels in old reports. Only compare power at identical geometry, sources, order and seed. A clearance-only change should leave fixed-geometry power unchanged within reduction roundoff. Rerank separately.
 5. For tube import test an empty layout, failed tolerance case A3, pivot on either side and inside the tube, and unsupported constraints. Check that the original file survives, that axis and units are explicit, and that every dropped or unevaluated constraint is reported. Round-trip a disabled item and a translated return. Never upgrade nominal clearance to a tolerance-qualified result.
 
+### Diagnostic contract checks
+
+**Separate branch observation.** [PR 3 at 02ec00a](https://github.com/firozkhanphy/VanePlan/tree/02ec00ae8b55a8ce0022f2f26549ce7438a98ece) was available during this assessment. In a separate snapshot, the source suite discovered 50 tests, passed 46 and skipped four Qt tests. A sweep with the original 171 geometries at order 12 matched all independent reference signs by shape, angle and scale. The maximum absolute margin difference was 0.0019861 mm. At −35° / 1 the reported return interval [0.598791, 0.600776] mm, rounded here, contained the independent value at full precision. The comparison concerns clearance only. These observations are neither release results nor a full review of that PR.
+
+Two additional acceptance cases exposed problems in the proposed diagnostics. Use all unspecified defaults and call `clearance_report(beam, plate)` in that snapshot.
+
+| Fixture in mm | Independent expectation | Observation and proposed requirement |
+| --- | --- | --- |
+| Solid box at (0,0,0), half sizes (2,2), thickness 2. Beam from (−0.5,5,6) to (+0.5,5,6). | The whole leg is inside the axial slab. Transverse distance to the outer corner is hypot(3,4) = 5. The minimum margin is 5 − E(1) ≈ +2.221739 mm. | The corner flag is present but `upper_bound_mm` is +1.221739 mm, below the true minimum. The reported gap omits about 1 mm of shape error. Clearance itself is positive. Use a valid Euclidean witness or omit the upper bound and total gap when unavailable. |
+| Same plate with zero thickness. Beam from (−1,0,0) to (2,0,0). | The axis crosses the centre at segment fraction 1/3, as confirmed by `first_hit`. | `axis_intersects` is false because the best sampled station has a distance of 0.00048828125 mm. Compute a separate segment contact query, or explicitly return an unknown state when only sampled evidence exists. |
+
+Keep a sampled witness, a bound and an exact contact predicate distinct. Test a fallback or cap with and without a decisive sign, including consistency between the report, sweep and UI.
+
 ### V3 · Direct radiometry
 
 Use two facing disks, source power 1 mW, source centre (0,0,0), receiver (20,0,0) mm, normals +X and −X, no plates. For a directional Lambertian point the fraction is `R²/(d²+R²)`. For a circular source of radius r and receiver radius R the [coaxial disk factor](https://www.thermalradiation.net/sectionc/C-41.html) in a cancellation-resistant form is

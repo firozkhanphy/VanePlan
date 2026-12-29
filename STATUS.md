@@ -6,6 +6,10 @@ The desktop and CLI support **preliminary geometric screening and direct diffuse
 
 **Immediate handoff.** The independent numerical work belongs on Antigravity's separate branch. Review its scope before touching clearance, affected tests or the worked study. This documentation change applies no fixes. Start with [the assessment](AUDIT_ASSESSMENT.md) and [validation gates](VALIDATION.md). Check [open PRs](https://github.com/firozkhanphy/VanePlan/pulls) before claiming work. There were 12 commits, two merged PRs and no issues at the baseline check.
 
+### Concurrent numerical work
+
+[PR 3](https://github.com/firozkhanphy/VanePlan/pull/3) opened during the handoff. Its [02ec00a snapshot](https://github.com/firozkhanphy/VanePlan/commit/02ec00ae8b55a8ce0022f2f26549ce7438a98ece) was checked separately from the release. All 171 clearance classifications agreed with the independent reference, including 111 positive cases. Its diagnostic fields still need review for outer box corners and thin plates. See [the two diagnostic fixtures](VALIDATION.md#diagnostic-contract-checks). This snapshot is outside the v0.3.0 results below. No merge or approval is implied.
+
 ## How we got here
 
 | Milestone | Delivered and worth preserving | Interpretation |
