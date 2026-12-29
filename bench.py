@@ -385,27 +385,42 @@ def first_hit(plate, starts, ends):
 
 @dataclass(frozen=True)
 class ClearanceResult:
-    """Diagnostics separating geometric bounds, witness violations and clipping.
+    """Diagnostics separating bounds, contact, physical margins and clipping.
 
-    All distances are in mm relative to the sphere-swept protected beam envelope
-    (Gaussian k*w(s) + offset + s*tan(pointing) + reserve). Optical clipping
-    loss is intentionally not computed here; even an envelope violation only
-    flags a geometric excursion relative to the nominal k*w(s) contour.
+    All distances are in mm relative to the sphere-swept beam model:
+      - centred Gaussian contour:   k*w(s)
+      - alignment-expanded envelope: k*w(s) + offset + s*tan(pointing)
+      - reserved envelope:          k*w(s) + offset + s*tan(pointing) + reserve
+
+    lower_bound_mm / upper_bound_mm refer to the reserved envelope. Any
+    upper_bound_mm is a valid upper witness on the minimum (including its
+    floating-point rounding bound), or None when unavailable. Optical clipping
+    loss is intentionally not computed here.
     """
 
     lower_bound_mm: float
-    upper_bound_mm: float
-    raw_upper_bound_mm: float
+    upper_bound_mm: float | None
+    alignment_lower_bound_mm: float
+    alignment_upper_bound_mm: float | None
+    gaussian_lower_bound_mm: float
+    gaussian_upper_bound_mm: float | None
     axis_distance_mm: float
     s_mm: float
-    gap_mm: float
+    gaussian_s_mm: float
+    gap_mm: float | None
+    roundoff_bound_mm: float
+    subdivision_bound_mm: float
     status: str
+    reserved_status: str
+    alignment_status: str
+    gaussian_status: str
+    axis_contact: str
+    axis_intersects: bool | None
     converged: bool
     ellipse_converged: bool
     stop_reason: str
     geometry_bound: str
     beam_bound: str
-    axis_intersects: bool
     iterations: int
     max_active_points: int
 
@@ -420,6 +435,14 @@ def _ellipse_lower_bound(uv, size):
     return m * np.where(
         norm < 1.0, t - np.sqrt(np.maximum(0.0, t * t + 1.0 - norm * norm)), norm - 1.0
     )
+
+
+def _box_signed_distance(uv, size):
+    """Exact signed Euclidean distance to an axis-aligned box (negative inside)."""
+    q = np.abs(uv) - size
+    outside = np.hypot(np.maximum(q[:, 0], 0.0), np.maximum(q[:, 1], 0.0))
+    inside = np.minimum(np.maximum(q[:, 0], q[:, 1]), 0.0)
+    return outside + inside
 
 
 def _solve_ellipse_root(p_hat, q_hat, r, c, mode, max_iter, rtol):
@@ -472,19 +495,17 @@ def _solve_ellipse_root(p_hat, q_hat, r, c, mode, max_iter, rtol):
         val = (m - 1.0) * (m + 1.0)
         loa = lo[active]
         hia = hi[active]
-        # Tighten bracket strictly based on residual sign.
-        if sign_inc > 0:
-            go_right = val < 0.0
-        else:
-            go_right = val > 0.0
-        loa = np.where(go_right, xa, loa)
-        hia = np.where(go_right, hia, xa)
+        go_right = val < 0.0 if sign_inc > 0 else val > 0.0
+        loa = np.where(val == 0.0, xa, np.where(go_right, xa, loa))
+        hia = np.where(val == 0.0, xa, np.where(go_right, hia, xa))
 
         bracket_tol = tol_scale * np.maximum(np.abs(loa), np.abs(hia))
-        converged_now = (np.abs(val) <= tol_scale) | (hia - loa <= bracket_tol)
+        converged_now = (val == 0.0) | (hia - loa <= bracket_tol)
         deriv_mag = 2.0 * (A * A / d1 + B * B / d2)
         step = np.where(
-            deriv_mag > 0.0, sign_inc * val / np.where(deriv_mag > 0.0, deriv_mag, 1.0), np.nan
+            deriv_mag > 0.0,
+            sign_inc * val / np.where(deriv_mag > 0.0, deriv_mag, 1.0),
+            np.nan,
         )
         cand = xa - step
         use_newton = np.isfinite(cand) & (cand > loa) & (cand < hia)
@@ -502,11 +523,19 @@ def _solve_ellipse_root(p_hat, q_hat, r, c, mode, max_iter, rtol):
 
     if mode == "outside":
         dist = x * np.hypot(p_hat / (x + 1.0), q_hat / (x + r2))
+        d_lo = lo * np.hypot(p_hat / (lo + 1.0), q_hat / (lo + r2))
+        d_hi = hi * np.hypot(p_hat / (hi + 1.0), q_hat / (hi + r2))
     elif mode == "near_in":
         dist = -x * np.hypot(p_hat / (1.0 - x), q_hat / (r2 - x))
+        d_lo = -lo * np.hypot(p_hat / (1.0 - lo), q_hat / (r2 - lo))
+        d_hi = -hi * np.hypot(p_hat / (1.0 - hi), q_hat / (r2 - hi))
     else:
         dist = -(r2 - x) * np.hypot(p_hat / (x + c), q_hat / x)
-    return dist, done
+        d_lo = -(r2 - lo) * np.hypot(p_hat / (lo + c), q_hat / lo)
+        d_hi = -(r2 - hi) * np.hypot(p_hat / (hi + c), q_hat / hi)
+    # Conservative rounding + bracket spread estimate on dimensionless distance.
+    err_hat = np.abs(d_hi - d_lo) + 64.0 * eps * (1.0 + np.hypot(p_hat, q_hat))
+    return dist, done, err_hat
 
 
 def ellipse_signed_distance(uv, size, *, max_iter=64, rtol=1e-13, return_info=False):
@@ -524,21 +553,38 @@ def ellipse_signed_distance(uv, size, *, max_iter=64, rtol=1e-13, return_info=Fa
     semi = np.asarray(size, dtype=float)
     if semi.shape != (2,) or not np.all(np.isfinite(semi)) or np.any(semi <= 0.0):
         raise ValueError("Expected two positive finite ellipse semi-axes.")
-    if type(max_iter) is not int or max_iter < 0 or not math.isfinite(rtol) or rtol <= 0.0:
+    if (
+        type(max_iter) is not int
+        or max_iter < 0
+        or not math.isfinite(rtol)
+        or rtol <= 0.0
+    ):
         raise ValueError("Expected nonnegative integer max_iter and positive finite rtol.")
 
     n = len(pts)
+    eps = np.finfo(float).eps
     if n == 0:
         out = np.empty(0, dtype=float)
         if return_info:
-            return out, {"converged": True, "unconverged_count": 0}
+            return out, {
+                "converged": True,
+                "unconverged_count": 0,
+                "converged_mask": np.empty(0, dtype=bool),
+                "error_bound": np.empty(0, dtype=float),
+            }
         return out
 
     e0, e1 = float(semi[0]), float(semi[1])
     if e0 == e1:
-        out = np.hypot(pts[:, 0], pts[:, 1]) - e0
+        rad = np.hypot(pts[:, 0], pts[:, 1])
+        out = rad - e0
         if return_info:
-            return out, {"converged": True, "unconverged_count": 0}
+            return out, {
+                "converged": True,
+                "unconverged_count": 0,
+                "converged_mask": np.ones(n, dtype=bool),
+                "error_bound": 8.0 * eps * (rad + e0),
+            }
         return out
 
     if e0 >= e1:
@@ -558,6 +604,7 @@ def ellipse_signed_distance(uv, size, *, max_iter=64, rtol=1e-13, return_info=Fa
 
     out = np.empty(n, dtype=float)
     converged = np.ones(n, dtype=bool)
+    err_bound = 16.0 * eps * (a + np.hypot(p, q))
 
     on_minor = p_hat == 0.0
     on_major = (~on_minor) & (q_hat == 0.0)
@@ -585,14 +632,19 @@ def ellipse_signed_distance(uv, size, *, max_iter=64, rtol=1e-13, return_info=Fa
         on_edge = norm == 1.0
         out[idx[on_edge]] = 0.0
 
+        tol_scale = max(float(rtol), 64.0 * eps)
         outside_mask = norm > 1.0
         if np.any(outside_mask):
             sub = idx[outside_mask]
-            dist, ok = _solve_ellipse_root(
+            dist, ok, eh = _solve_ellipse_root(
                 pg[outside_mask], qg[outside_mask], r, c, "outside", max_iter, rtol
             )
             out[sub] = a * dist
             converged[sub] = ok
+            # Residual tol_scale on g(t)=0 bounds boundary offset conservatively by a*tol_scale.
+            err_bound[sub] = np.maximum(
+                err_bound[sub], a * (eh + 8.0 * tol_scale * (1.0 + np.hypot(pg[outside_mask], qg[outside_mask])))
+            )
 
         inside_mask = norm < 1.0
         if np.any(inside_mask):
@@ -604,171 +656,590 @@ def ellipse_signed_distance(uv, size, *, max_iter=64, rtol=1e-13, return_info=Fa
             near_in = np.hypot(pi_ / (1.0 - r2_half), 2.0 * qi_ / r) > 1.0
             if np.any(near_in):
                 sub = sub_in[near_in]
-                dist, ok = _solve_ellipse_root(
+                dist, ok, eh = _solve_ellipse_root(
                     pi_[near_in], qi_[near_in], r, c, "near_in", max_iter, rtol
                 )
                 out[sub] = a * dist
                 converged[sub] = ok
+                err_bound[sub] = np.maximum(
+                    err_bound[sub], a * (eh + 8.0 * tol_scale * (1.0 + np.hypot(pi_[near_in], qi_[near_in])))
+                )
             deep_in = ~near_in
             if np.any(deep_in):
                 sub = sub_in[deep_in]
-                dist, ok = _solve_ellipse_root(
+                dist, ok, eh = _solve_ellipse_root(
                     pi_[deep_in], qi_[deep_in], r, c, "deep_in", max_iter, rtol
                 )
                 out[sub] = a * dist
                 converged[sub] = ok
+                err_bound[sub] = np.maximum(
+                    err_bound[sub], a * (eh + 8.0 * tol_scale * (1.0 + np.hypot(pi_[deep_in], qi_[deep_in])))
+                )
 
     unconverged_count = int(np.count_nonzero(~converged))
     if unconverged_count:
         out[~converged] = _ellipse_lower_bound(pts[~converged], semi)
+        err_bound[~converged] = np.inf
 
     if return_info:
         return out, {
             "converged": unconverged_count == 0,
             "unconverged_count": unconverged_count,
+            "converged_mask": converged,
+            "error_bound": err_bound,
         }
     return out
 
 
 def _side(uv, kind, size):
-    """Signed distance to footprint (exact for ellipse/circle and interior box; positive outside)."""
+    """Exact signed Euclidean distance to box/ellipse/circle (positive outside)."""
     if kind == "box":
-        return np.max(np.abs(uv) - size, axis=1)
+        return _box_signed_distance(uv, size)
     return ellipse_signed_distance(uv, size)
 
 
-def _side_with_info(uv, kind, size):
+def _side_with_info(uv, kind, size, *, max_iter=64):
+    eps = np.finfo(float).eps
     if kind == "box":
-        return np.max(np.abs(uv) - size, axis=1), True
-    dist, info = ellipse_signed_distance(uv, size, return_info=True)
-    return dist, info["converged"]
+        d = _box_signed_distance(uv, size)
+        sz = np.asarray(size, dtype=float)
+        err = 8.0 * eps * (np.abs(uv[:, 0]) + np.abs(uv[:, 1]) + sz[0] + sz[1])
+        return d, np.ones(len(uv), dtype=bool), err
+    dist, info = ellipse_signed_distance(uv, size, max_iter=max_iter, return_info=True)
+    return dist, info["converged_mask"], info["error_bound"]
 
 
-def _is_box_outer_corner(uv, size):
-    return (abs(uv[0]) > size[0]) and (abs(uv[1]) > size[1])
+def _local_transform_errors(beam, plate):
+    """Forward rounding-error bounds on local endpoints, direction and step length."""
+    eps = np.finfo(float).eps
+    a_w = vector(beam.start)
+    b_w = vector(beam.end)
+    c_w = vector(plate.center)
+    axes = plate.axes
+    exact_axes = plate.az == 0.0 and plate.el == 0.0 and plate.roll == 0.0
+    axes_err = 0.0 if exact_axes else 12.0 * eps
+
+    va = a_w - c_w
+    vb = b_w - c_w
+    dva = eps * (np.abs(a_w) + np.abs(c_w))
+    dvb = eps * (np.abs(b_w) + np.abs(c_w))
+    if exact_axes:
+        d_start = dva @ np.abs(axes)
+        d_end = dvb @ np.abs(axes)
+    else:
+        d_start = dva @ np.abs(axes) + (axes_err + 4.0 * eps) * (
+            np.sum(np.abs(va)) * np.ones(3)
+        )
+        d_end = dvb @ np.abs(axes) + (axes_err + 4.0 * eps) * (
+            np.sum(np.abs(vb)) * np.ones(3)
+        )
+
+    start = va @ axes
+    end = vb @ axes
+    delta_w = b_w - a_w
+    length = float(np.linalg.norm(delta_w))
+    d_delta_w = eps * (np.abs(a_w) + np.abs(b_w))
+    d_length = float(np.linalg.norm(d_delta_w) + 4.0 * eps * length)
+    direction = (delta_w @ axes) / length
+    if exact_axes:
+        d_num = d_delta_w @ np.abs(axes)
+    else:
+        d_num = d_delta_w @ np.abs(axes) + (axes_err + 4.0 * eps) * (
+            np.sum(np.abs(delta_w)) * np.ones(3)
+        )
+    d_dir = d_num / length + np.abs(direction) * (d_length / length) + 4.0 * eps * np.abs(direction)
+    return start, end, direction, length, d_start, d_end, d_dir, d_length
 
 
-def clearance_report(beam, plate, precision=0.002, *, max_depth=45, max_points=32768):
-    """Certified branch-and-bound clearance analysis with convergence diagnostics."""
-    if not math.isfinite(precision) or precision <= 0:
-        raise ValueError("Positive precision required.")
-    if type(max_depth) is not int or max_depth < 1 or type(max_points) is not int or max_points < 1:
-        raise ValueError("Positive integer max_depth and max_points required.")
-    start = (vector(beam.start) - plate.center) @ plate.axes
-    length = beam.length
-    direction = (vector(beam.end) - beam.start) @ plate.axes / length
-    # The envelope derivative is bounded by the asymptotic divergence and walk.
-    lip = (
-        1
-        + math.tan(0.001 * beam.pointing_mrad)
-        + math.sqrt(-0.5 * math.log(beam.tail_ppm * 1e-6))
-        * beam.wavelength_nm
-        * 1e-6
-        / (math.pi * beam.waist)
+def _slab_range(z0, dz, half, err_z0, err_dz, err_half, *, inflate):
+    """Clip t in [0, 1] to |z0 + t*dz| <= half (inflated or shrunk by rounding bounds)."""
+    h = half + err_half if inflate else half - err_half
+    if h < 0.0:
+        return 1.0, 0.0
+    # Account for endpoint error at t=0 and t=1: |err(t)| <= err_z0 + t*err_dz.
+    if abs(dz) <= err_dz:
+        # Potentially parallel to slab faces.
+        if abs(z0) <= h + err_z0 if inflate else abs(z0) + err_z0 + err_dz <= h:
+            return 0.0, 1.0
+        return 1.0, 0.0
+    if inflate:
+        # Conservative outer t range for |z0 + t*dz| <= h + err_z0 + err_dz.
+        pad = h + err_z0 + err_dz
+        ta = (-pad - z0) / dz
+        tb = (pad - z0) / dz
+        lo, hi = min(ta, tb), max(ta, tb)
+        t0, t1 = max(0.0, lo), min(1.0, hi)
+        return (t0, t1) if t0 <= t1 else (1.0, 0.0)
+    # Conservative inner t range guaranteed inside |z0 + t*dz| <= h.
+    pad = h - err_z0 - err_dz
+    if pad < 0.0:
+        return 1.0, 0.0
+    ta = (-pad - z0) / dz
+    tb = (pad - z0) / dz
+    lo, hi = min(ta, tb), max(ta, tb)
+    t0, t1 = max(0.0, lo), min(1.0, hi)
+    return (t0, t1) if t0 <= t1 else (1.0, 0.0)
+
+
+def _segment_plate_contact(beam, plate, *, ellipse_max_iter=64):
+    """Independent finite-segment contact classifier: 'contact', 'separated', or 'unresolved'."""
+    eps = np.finfo(float).eps
+    start, end, _, _, d_start, d_end, _, _ = _local_transform_errors(beam, plate)
+    d = end - start
+    err_d = d_start + d_end + 4.0 * eps * (np.abs(start) + np.abs(end))
+    half = plate.thickness / 2.0
+    err_half = 2.0 * eps * half
+    outer = np.asarray(plate.outer, dtype=float)
+    hole = np.asarray(plate.hole, dtype=float)
+
+    def uv_and_err(t_val):
+        uv = start[:2] + t_val * d[:2]
+        err_vec = d_start[:2] + t_val * err_d[:2] + 4.0 * eps * (np.abs(start[:2]) + abs(t_val) * np.abs(d[:2]))
+        return uv[None, :], float(np.hypot(err_vec[0], err_vec[1]))
+
+    def min_outer_info(t_lo, t_hi):
+        if t_lo > t_hi:
+            return math.inf, 0.0, True
+        cand_t = [t_lo, t_hi]
+        if plate.outline == "box":
+            for ax in (0, 1):
+                if abs(d[ax]) > 1e-30:
+                    for val in (0.0, -outer[ax], outer[ax]):
+                        tt = (val - start[ax]) / d[ax]
+                        if t_lo <= tt <= t_hi:
+                            cand_t.append(float(tt))
+            dd = float(np.dot(d[:2], d[:2]))
+            if dd > 1e-30:
+                for su in (-1.0, 1.0):
+                    for sv in (-1.0, 1.0):
+                        corner = np.array([su * outer[0], sv * outer[1]])
+                        tt = float(np.dot(corner - start[:2], d[:2]) / dd)
+                        if t_lo <= tt <= t_hi:
+                            cand_t.append(tt)
+            best_val = math.inf
+            best_err = 0.0
+            for tt in cand_t:
+                uv, err_uv = uv_and_err(tt)
+                sd = float(_box_signed_distance(uv, outer)[0])
+                box_err = 8.0 * eps * (abs(uv[0, 0]) + abs(uv[0, 1]) + outer[0] + outer[1])
+                if sd < best_val:
+                    best_val = sd
+                    best_err = err_uv + box_err
+            return best_val, best_err, True
+        # Ellipse outline: minimize scaled norm in closed form for separation/contact.
+        x0 = start[:2] / outer
+        dn = d[:2] / outer
+        dnn = float(np.dot(dn, dn))
+        t_star = t_lo if dnn <= 1e-30 else float(np.clip(-np.dot(x0, dn) / dnn, t_lo, t_hi))
+        uv, err_uv = uv_and_err(t_star)
+        sd, ok_m, err_m = _side_with_info(uv, "ellipse", outer, max_iter=ellipse_max_iter)
+        norm_star = float(np.hypot(uv[0, 0] / outer[0], uv[0, 1] / outer[1]))
+        # Guaranteed lower bound outside ellipse for all t in [t_lo, t_hi].
+        lb_out = min(float(outer[0]), float(outer[1])) * (norm_star - 1.0)
+        return (lb_out if norm_star > 1.0 else float(sd[0])), err_uv + float(err_m[0]), bool(ok_m[0])
+
+    # 1. Exact zero-thickness non-parallel crossing check.
+    if half == 0.0 and abs(d[2]) > err_d[2]:
+        t_plane = float(-start[2] / d[2])
+        # Propagate endpoint z error into crossing fraction t_plane.
+        err_t = float((d_start[2] + abs(t_plane) * err_d[2]) / abs(d[2]) + 4.0 * eps * abs(t_plane))
+        if t_plane + err_t < 0.0 or t_plane - err_t > 1.0:
+            return "separated"
+        # Check strict crossing inside [0, 1] (or exact zero-error endpoint).
+        t_clamped = float(np.clip(t_plane, 0.0, 1.0))
+        uv, err_uv = uv_and_err(t_clamped)
+        err_uv += err_t * float(np.hypot(d[0], d[1]))
+        out_sd, ok_o, err_o = _side_with_info(uv, plate.outline, outer, max_iter=ellipse_max_iter)
+        o_val = float(out_sd[0])
+        o_err = err_uv + float(err_o[0])
+        if ok_o[0] and o_val - o_err > 0.0:
+            return "separated"
+        if plate.opening != "solid":
+            h_sd, ok_h, err_h = _side_with_info(uv, plate.opening, hole, max_iter=ellipse_max_iter)
+            h_val = float(h_sd[0])
+            h_err = err_uv + float(err_h[0])
+            if ok_h[0] and h_val + h_err < 0.0:
+                return "separated"
+            in_t = (t_plane - err_t >= 0.0 and t_plane + err_t <= 1.0) or (
+                err_t == 0.0 and 0.0 <= t_plane <= 1.0
+            )
+            if in_t and ok_o[0] and ok_h[0]:
+                if (o_val + o_err < 0.0 or (o_val == 0.0 and o_err == 0.0)) and (
+                    h_val - h_err > 0.0 or (h_val == 0.0 and h_err == 0.0)
+                ):
+                    return "contact"
+            return "unresolved"
+        in_t = (t_plane - err_t >= 0.0 and t_plane + err_t <= 1.0) or (
+            err_t == 0.0 and 0.0 <= t_plane <= 1.0
+        )
+        if in_t and ok_o[0] and (o_val + o_err < 0.0 or (o_val == 0.0 and o_err == 0.0)):
+            return "contact"
+        return "unresolved"
+
+    # 2. General slab-clipped check (finite thickness, or zero-thickness parallel).
+    t0_out, t1_out = _slab_range(
+        float(start[2]), float(d[2]), half, float(d_start[2]), float(err_d[2]), err_half, inflate=True
     )
-    # At the midpoint the computed distance is exact for ellipses/circles (and
-    # interior boxes) or a lower bound otherwise. True distance to a fixed closed
-    # set changes at most one unit per unit of travel. Retain the discarded cutoff
-    # floor in the final lower bound.
-    s = np.array([length / 2])
-    half = length / 2
-    best = math.inf
-    best_s = float(length / 2)
+    if t0_out > t1_out:
+        return "separated"
+
+    # Strictly separated outside outer footprint over the entire inflated slab segment.
+    o_min_out, o_err_out, o_ok_out = min_outer_info(t0_out, t1_out)
+    if o_ok_out and o_min_out - o_err_out > 0.0:
+        return "separated"
+
+    # Strictly inside convex hole at both endpoints of inflated slab segment -> separated.
+    if plate.opening != "solid":
+        u0, e0 = uv_and_err(t0_out)
+        u1, e1 = uv_and_err(t1_out)
+        h0, ok0, eh0 = _side_with_info(u0, plate.opening, hole, max_iter=ellipse_max_iter)
+        h1, ok1, eh1 = _side_with_info(u1, plate.opening, hole, max_iter=ellipse_max_iter)
+        if ok0[0] and ok1[0] and float(h0[0]) + e0 + float(eh0[0]) < 0.0 and float(h1[0]) + e1 + float(eh1[0]) < 0.0:
+            return "separated"
+
+    # Exact contact theorem on shrunk slab segment (guaranteed inside material slab).
+    t0_in, t1_in = _slab_range(
+        float(start[2]), float(d[2]), half, float(d_start[2]), float(err_d[2]), err_half, inflate=False
+    )
+    if t0_in <= t1_in:
+        o_min_in, o_err_in, o_ok_in = min_outer_info(t0_in, t1_in)
+        enters_outer = o_ok_in and (
+            o_min_in + o_err_in < 0.0 or (o_min_in == 0.0 and o_err_in == 0.0)
+        )
+        if enters_outer:
+            if plate.opening == "solid":
+                return "contact"
+            u0, e0 = uv_and_err(t0_in)
+            u1, e1 = uv_and_err(t1_in)
+            h0, ok0, eh0 = _side_with_info(u0, plate.opening, hole, max_iter=ellipse_max_iter)
+            h1, ok1, eh1 = _side_with_info(u1, plate.opening, hole, max_iter=ellipse_max_iter)
+            if ok0[0] and (float(h0[0]) - e0 - float(eh0[0]) > 0.0 or (float(h0[0]) == 0.0 and e0 == 0.0 and float(eh0[0]) == 0.0)):
+                return "contact"
+            if ok1[0] and (float(h1[0]) - e1 - float(eh1[0]) > 0.0 or (float(h1[0]) == 0.0 and e1 == 0.0 and float(eh1[0]) == 0.0)):
+                return "contact"
+    return "unresolved"
+
+
+def _envelope_values_and_err(beam, s, *, include_alignment, include_reserve):
+    """Evaluate selected beam envelope and a conservative float64 error bound."""
+    eps = np.finfo(float).eps
+    lam_mm = beam.wavelength_nm * 1e-6
+    zr = math.pi * beam.waist * beam.waist / lam_mm
+    k = math.sqrt(-math.log(beam.tail_ppm * 1e-6) / 2.0)
+    # Propagate log cancellation if tail_ppm approaches 1e6.
+    delta_k = eps * ((1.0 + 2.0 * k * k) / max(4.0 * k, 1e-12) + k)
+    u = (s - beam.waist_s) / zr
+    w = beam.waist * np.hypot(1.0, u)
+    gw = k * w
+    d_w = 8.0 * eps * w + beam.waist * eps * (np.abs(s) + abs(beam.waist_s)) / zr
+    d_gw = delta_k * w + k * d_w + 4.0 * eps * gw
+    env = gw
+    err = d_gw
+    if include_alignment:
+        slope = math.tan(0.001 * beam.pointing_mrad)
+        d_slope = 4.0 * eps * (1.0 + slope * slope) * (0.001 * beam.pointing_mrad) + 2.0 * eps * slope
+        env = env + beam.offset + s * slope
+        err = err + 4.0 * eps * (beam.offset + np.abs(s) * slope) + np.abs(s) * d_slope
+    if include_reserve:
+        env = env + beam.reserve
+        err = err + 4.0 * eps * (env + beam.reserve)
+    return env, err
+
+
+def _margin_status(lower_bound, upper_bound, ellipse_ok):
+    if not ellipse_ok:
+        return "unresolved"
+    if lower_bound >= 0.0:
+        return "clear"
+    if upper_bound is not None and upper_bound < 0.0:
+        return "violated"
+    return "unresolved"
+
+
+def _solve_margin_interval(
+    beam,
+    plate,
+    start,
+    direction,
+    length,
+    d_start,
+    d_dir,
+    *,
+    include_alignment,
+    include_reserve,
+    precision,
+    max_depth,
+    max_points,
+    ellipse_max_iter,
+):
+    """Branch-and-bound minimum margin with rigorous roundoff and budget enforcement."""
+    eps = np.finfo(float).eps
+    lam_mm = beam.wavelength_nm * 1e-6
+    k = math.sqrt(-math.log(beam.tail_ppm * 1e-6) / 2.0)
+    slope_bound = math.tan(0.001 * beam.pointing_mrad) if include_alignment else 0.0
+    lip = (
+        1.0
+        + slope_bound
+        + k * lam_mm / (math.pi * beam.waist)
+    ) * (1.0 + 32.0 * eps)
+
+    half_thick = plate.thickness / 2.0
+    s = np.array([length / 2.0])
+    half = length / 2.0
+    best_upper = math.inf
+    best_s = float(length / 2.0)
     best_dist = math.inf
-    best_uv = np.zeros(2)
-    best_gap_outer = -math.inf
-    best_gap_hole = -math.inf
-    ellipse_converged = True
+    best_err = 0.0
+    discarded_floor = math.inf
+    ellipse_ok = True
     stop_reason = "max_depth"
     iterations = 0
     max_active_points = 1
+    active_floor = -math.inf
+    floor_err = 0.0
+    subdiv_err = lip * half
 
     for iterations in range(1, max_depth + 1):
         max_active_points = max(max_active_points, len(s))
         p = start + s[:, None] * direction
-        outer_gap, ok_outer = _side_with_info(p[:, :2], plate.outline, plate.outer)
-        ellipse_converged = ellipse_converged and ok_outer
-        if plate.opening != "solid":
-            hole_side, ok_hole = _side_with_info(p[:, :2], plate.opening, plate.hole)
-            ellipse_converged = ellipse_converged and ok_hole
-            hole_gap = -hole_side
-            gap = np.maximum(outer_gap, hole_gap)
-        else:
-            hole_gap = np.full(len(s), -np.inf)
-            gap = outer_gap
-        dist = np.hypot(
-            np.maximum(gap, 0.0), np.maximum(abs(p[:, 2]) - plate.thickness / 2, 0.0)
+        d_pos_vec = d_start + s[:, None] * d_dir + 4.0 * eps * (np.abs(start) + s[:, None] * np.abs(direction))
+        d_pos_xy = np.hypot(d_pos_vec[:, 0], d_pos_vec[:, 1])
+        d_pos_z = d_pos_vec[:, 2]
+
+        outer_gap, ok_out, err_out = _side_with_info(
+            p[:, :2], plate.outline, plate.outer, max_iter=ellipse_max_iter
         )
-        margin = dist - beam.envelope(s)
-        idx = int(np.argmin(margin))
-        cand_best = float(margin[idx])
-        if cand_best < best:
-            best = cand_best
-            best_s = float(s[idx])
-            best_dist = float(dist[idx])
-            best_uv = p[idx, :2].copy()
-            best_gap_outer = float(outer_gap[idx])
-            best_gap_hole = float(hole_gap[idx])
-        lower = cand_best - lip * half
-        if lower >= best:
+        ok_all = ok_out.copy()
+        err_gap = err_out + d_pos_xy
+        if plate.opening != "solid":
+            hole_side, ok_hole, err_hole = _side_with_info(
+                p[:, :2], plate.opening, plate.hole, max_iter=ellipse_max_iter
+            )
+            ok_all = ok_all & ok_hole
+            hole_gap = -hole_side
+            use_hole = hole_gap > outer_gap
+            gap = np.where(use_hole, hole_gap, outer_gap)
+            err_gap = np.where(use_hole, err_hole + d_pos_xy, err_gap)
+        else:
+            gap = outer_gap
+
+        ellipse_ok = ellipse_ok and bool(np.all(ok_all))
+        dz = np.maximum(np.abs(p[:, 2]) - half_thick, 0.0)
+        d_dz = d_pos_z + 4.0 * eps * (np.abs(p[:, 2]) + half_thick)
+        dist = np.hypot(np.maximum(gap, 0.0), dz)
+        d_dist = np.hypot(err_gap, d_dz) + 4.0 * eps * dist
+        # Unconverged ellipse fallback gives a finite lower bound, not an upper witness.
+        env, d_env = _envelope_values_and_err(
+            beam, s, include_alignment=include_alignment, include_reserve=include_reserve
+        )
+        margin = dist - env
+        err = d_dist + d_env + 4.0 * eps * (dist + env)
+        err_lo = np.where(ok_all, err, 0.0)
+
+        # Only converged exact-geometry points yield valid upper witnesses.
+        if np.any(ok_all):
+            cand_uppers = np.where(ok_all, margin + err, np.inf)
+            idx_u = int(np.argmin(cand_uppers))
+            if float(cand_uppers[idx_u]) < best_upper:
+                best_upper = float(cand_uppers[idx_u])
+                best_s = float(s[idx_u])
+                best_dist = float(dist[idx_u])
+                best_err = float(err[idx_u])
+
+        # Guard half-interval against s-coordinate rounding when computing Lipschitz floor.
+        subdiv_vec = lip * (half + 4.0 * eps * (length + s))
+        interval_floor = margin - subdiv_vec - err_lo
+        idx_f = int(np.argmin(interval_floor))
+        active_floor = float(interval_floor[idx_f])
+        floor_err = float(err_lo[idx_f]) if ok_all[idx_f] else 0.0
+        subdiv_err = float(subdiv_vec[idx_f])
+
+        # Wait to check convergence against global lower bound across active & discarded sets.
+        global_lower = min(discarded_floor, active_floor)
+        if not ellipse_ok and best_upper == math.inf:
+            # No exact witness exists anywhere; avoid spinning on unconverged fallback.
+            stop_reason = "ellipse_unconverged"
+            break
+        if global_lower >= best_upper:
             stop_reason = "exact"
             break
-        if lip * half <= precision:
+        if best_upper < math.inf and (best_upper - global_lower) <= precision:
             stop_reason = "precision"
             break
-        if len(s) >= max_points:
+        # Stop if further subdivision cannot reduce uncertainty below the floating-point floor.
+        active_err_bound = max(floor_err, best_err)
+        if (
+            lip * half <= 2.0 * active_err_bound
+            and active_err_bound > 0.0
+            and (best_upper - global_lower) > precision
+        ):
+            stop_reason = "roundoff_limit"
+            break
+
+        keep_mask = interval_floor <= best_upper
+        if np.any(~keep_mask):
+            discarded_floor = min(discarded_floor, float(np.min(interval_floor[~keep_mask])))
+        keep = s[keep_mask]
+        if len(keep) == 0:
+            stop_reason = "exact"
+            break
+        # Enforce max_points strictly BEFORE allocating the next level.
+        if len(keep) * 2 > max_points:
             stop_reason = "max_points"
             break
-        s = s[margin - lip * half <= best]
-        half /= 2
-        s = np.concatenate((s - half, s + half))
+        half /= 2.0
+        s = np.concatenate((keep - half, keep + half))
 
-    lower_bound = float(min(best, lower))
-    upper_bound = float(best)
-    raw_upper_bound = float(upper_bound + beam.reserve)
-    gap_mm = float(max(0.0, upper_bound - lower_bound))
-    refinement_converged = stop_reason in ("exact", "precision")
-    converged = refinement_converged and ellipse_converged
-    if not ellipse_converged:
+    upper_bound = None if not math.isfinite(best_upper) else float(best_upper)
+    lower_bound = float(min(discarded_floor, active_floor))
+    if upper_bound is not None:
+        lower_bound = min(lower_bound, upper_bound)
+    if not ellipse_ok:
         stop_reason = "ellipse_unconverged"
+    return {
+        "lower": lower_bound,
+        "upper": upper_bound,
+        "s_mm": best_s,
+        "dist_mm": best_dist,
+        "roundoff_mm": float(max(floor_err, best_err)),
+        "subdivision_mm": float(subdiv_err),
+        "ellipse_ok": ellipse_ok,
+        "stop_reason": stop_reason,
+        "iterations": iterations,
+        "max_active_points": max_active_points,
+    }
 
-    outer_controls = best_gap_outer >= best_gap_hole and best_gap_outer > 0.0
-    if not ellipse_converged:
-        geometry_bound = "conservative_ellipse_fallback"
-    elif plate.outline == "box" and outer_controls and _is_box_outer_corner(best_uv, plate.outer):
-        geometry_bound = "conservative_box_corner_bound"
+
+def clearance_report(
+    beam,
+    plate,
+    precision=0.002,
+    *,
+    max_depth=45,
+    max_points=32768,
+    ellipse_max_iter=64,
+):
+    """Certified branch-and-bound clearance analysis with convergence diagnostics."""
+    if not math.isfinite(precision) or precision <= 0:
+        raise ValueError("Positive precision required.")
+    if (
+        type(max_depth) is not int
+        or max_depth < 1
+        or type(max_points) is not int
+        or max_points < 1
+        or type(ellipse_max_iter) is not int
+        or ellipse_max_iter < 0
+    ):
+        raise ValueError("Invalid max_depth, max_points or ellipse_max_iter.")
+
+    eps = np.finfo(float).eps
+    start, _, direction, length, d_start, _, d_dir, _ = _local_transform_errors(beam, plate)
+    res = _solve_margin_interval(
+        beam,
+        plate,
+        start,
+        direction,
+        length,
+        d_start,
+        d_dir,
+        include_alignment=True,
+        include_reserve=True,
+        precision=precision,
+        max_depth=max_depth,
+        max_points=max_points,
+        ellipse_max_iter=ellipse_max_iter,
+    )
+    # Alignment margin differs from reserved margin by the constant beam.reserve.
+    res_err = 4.0 * eps * beam.reserve
+    align_lo = float(res["lower"] + beam.reserve - res_err)
+    align_hi = None if res["upper"] is None else float(res["upper"] + beam.reserve + res_err)
+
+    # Compute centred Gaussian margin independently when pointing > 0 shifts the minimizer.
+    if beam.pointing_mrad > 0.0:
+        gauss = _solve_margin_interval(
+            beam,
+            plate,
+            start,
+            direction,
+            length,
+            d_start,
+            d_dir,
+            include_alignment=False,
+            include_reserve=False,
+            precision=precision,
+            max_depth=max_depth,
+            max_points=max_points,
+            ellipse_max_iter=ellipse_max_iter,
+        )
+        gauss_lo = float(gauss["lower"])
+        gauss_hi = gauss["upper"]
+        gauss_s = float(gauss["s_mm"])
+        gauss_ok = bool(gauss["ellipse_ok"])
+        gauss_stop = gauss["stop_reason"]
     else:
-        geometry_bound = "exact_plate_distance"
+        off_err = 4.0 * eps * beam.offset
+        gauss_lo = float(align_lo + beam.offset - off_err)
+        gauss_hi = None if align_hi is None else float(align_hi + beam.offset + off_err)
+        gauss_s = float(res["s_mm"])
+        gauss_ok = bool(res["ellipse_ok"])
+        gauss_stop = res["stop_reason"]
 
-    if not ellipse_converged:
-        status = "unresolved"
-    elif lower_bound >= 0.0:
+    contact = _segment_plate_contact(beam, plate, ellipse_max_iter=ellipse_max_iter)
+    axis_intersects = True if contact == "contact" else (False if contact == "separated" else None)
+
+    ellipse_ok = bool(res["ellipse_ok"] and gauss_ok)
+    reserved_status = _margin_status(res["lower"], res["upper"], res["ellipse_ok"])
+    alignment_status = _margin_status(align_lo, align_hi, res["ellipse_ok"])
+    gaussian_status = _margin_status(gauss_lo, gauss_hi, gauss_ok)
+
+    if contact == "contact":
+        status = "axis_contact"
+    elif gaussian_status == "violated":
+        status = "gaussian_violation"
+    elif alignment_status == "violated":
+        status = "alignment_violation"
+    elif reserved_status == "violated":
+        status = "reserve_exceeded" if alignment_status == "clear" else "reserve_exceeded_alignment_unresolved"
+    elif reserved_status == "clear" and contact == "separated":
         status = "clear"
-    elif geometry_bound == "conservative_box_corner_bound":
-        status = "unresolved"
-    elif raw_upper_bound < 0.0:
-        status = "envelope_violation"
-    elif upper_bound < 0.0:
-        status = "reserve_exceeded"
     else:
         status = "unresolved"
+
+    stop_reason = res["stop_reason"]
+    if not ellipse_ok:
+        stop_reason = "ellipse_unconverged"
+    elif stop_reason in ("exact", "precision") and gauss_stop not in ("exact", "precision"):
+        stop_reason = gauss_stop
+    converged = stop_reason in ("exact", "precision") and ellipse_ok
+    gap_mm = None if res["upper"] is None else float(max(0.0, res["upper"] - res["lower"]))
+    geometry_bound = "exact_plate_distance" if ellipse_ok else "conservative_ellipse_fallback"
 
     return ClearanceResult(
-        lower_bound_mm=lower_bound,
-        upper_bound_mm=upper_bound,
-        raw_upper_bound_mm=raw_upper_bound,
-        axis_distance_mm=best_dist,
-        s_mm=best_s,
+        lower_bound_mm=float(res["lower"]),
+        upper_bound_mm=res["upper"],
+        alignment_lower_bound_mm=align_lo,
+        alignment_upper_bound_mm=align_hi,
+        gaussian_lower_bound_mm=gauss_lo,
+        gaussian_upper_bound_mm=gauss_hi,
+        axis_distance_mm=float(res["dist_mm"]),
+        s_mm=float(res["s_mm"]),
+        gaussian_s_mm=gauss_s,
         gap_mm=gap_mm,
+        roundoff_bound_mm=float(res["roundoff_mm"]),
+        subdivision_bound_mm=float(res["subdivision_mm"]),
         status=status,
+        reserved_status=reserved_status,
+        alignment_status=alignment_status,
+        gaussian_status=gaussian_status,
+        axis_contact=contact,
+        axis_intersects=axis_intersects,
         converged=converged,
-        ellipse_converged=ellipse_converged,
+        ellipse_converged=ellipse_ok,
         stop_reason=stop_reason,
         geometry_bound=geometry_bound,
         beam_bound="sphere_swept_envelope",
-        axis_intersects=best_dist == 0.0,
-        iterations=iterations,
-        max_active_points=max_active_points,
+        iterations=int(res["iterations"]),
+        max_active_points=int(res["max_active_points"]),
     )
 
 
@@ -807,6 +1278,41 @@ def active(items):
     return [i for i in items if i.enabled]
 
 
+_STATUS_PRIORITY = (
+    "axis_contact",
+    "gaussian_violation",
+    "alignment_violation",
+    "reserve_exceeded_alignment_unresolved",
+    "reserve_exceeded",
+    "unresolved",
+    "clear",
+)
+
+
+def _aggregate_status(statuses):
+    present = set(statuses)
+    for key in _STATUS_PRIORITY:
+        if key in present:
+            return key
+    return "clear"
+
+
+def _aggregate_contact(contacts):
+    present = set(contacts)
+    for key in ("contact", "unresolved", "separated"):
+        if key in present:
+            return key
+    return "separated"
+
+
+def _aggregate_margin_status(statuses):
+    present = set(statuses)
+    for key in ("violated", "unresolved", "clear"):
+        if key in present:
+            return key
+    return "clear"
+
+
 def analyse(scene, order=12, seed=17, draw=0):
     """Pairwise, one-sided transfer and conservative clearance after reserve."""
     if type(order) is not int or not 5 <= order <= 18:
@@ -821,14 +1327,26 @@ def analyse(scene, order=12, seed=17, draw=0):
                 "plate": p.name,
                 "margin_mm": cr.lower_bound_mm,
                 "upper_bound_mm": cr.upper_bound_mm,
-                "raw_upper_bound_mm": cr.raw_upper_bound_mm,
+                "alignment_lower_bound_mm": cr.alignment_lower_bound_mm,
+                "alignment_upper_bound_mm": cr.alignment_upper_bound_mm,
+                "gaussian_lower_bound_mm": cr.gaussian_lower_bound_mm,
+                "gaussian_upper_bound_mm": cr.gaussian_upper_bound_mm,
                 "gap_mm": cr.gap_mm,
+                "roundoff_bound_mm": cr.roundoff_bound_mm,
+                "subdivision_bound_mm": cr.subdivision_bound_mm,
                 "status": cr.status,
+                "reserved_status": cr.reserved_status,
+                "alignment_status": cr.alignment_status,
+                "gaussian_status": cr.gaussian_status,
+                "axis_contact": cr.axis_contact,
+                "axis_intersects": cr.axis_intersects,
                 "converged": cr.converged,
+                "ellipse_converged": cr.ellipse_converged,
                 "stop_reason": cr.stop_reason,
                 "geometry_bound": cr.geometry_bound,
                 "beam_bound": cr.beam_bound,
-                "axis_intersects": cr.axis_intersects,
+                "iterations": cr.iterations,
+                "max_active_points": cr.max_active_points,
             }
         )
     pairs = []
@@ -867,6 +1385,7 @@ def analyse(scene, order=12, seed=17, draw=0):
         "samples_per_pair": 2**order,
         "seed": seed,
         "min_margin_mm": min((c["margin_mm"] for c in checks), default=None),
+        "clearance_status": _aggregate_status(c["status"] for c in checks) if checks else None,
     }
 
 
@@ -933,13 +1452,6 @@ def sweep(
         raise ValueError("Use a single scale of 1 for a solid.")
     fixed = replace(scene, plates=scene.plates[:index] + scene.plates[index + 1 :])
     beams = active(scene.beams)
-    def _aggregate_status(reports):
-        statuses = {r.status for r in reports}
-        for key in ("envelope_violation", "reserve_exceeded", "unresolved"):
-            if key in statuses:
-                return key
-        return "clear"
-
     fixed_reports = [clearance_report(b, p) for b, p in product(beams, active(fixed.plates))]
     fixed_margin = min((r.lower_bound_mm for r in fixed_reports), default=math.inf)
     # Reuse identical samples and all other shadows for every candidate.
@@ -971,15 +1483,20 @@ def sweep(
         reports = fixed_reports + [clearance_report(beam, p) for beam in beams]
         margin = min(fixed_margin, min(r.lower_bound_mm for r in reports))
         amount = float(w[np.isinf(first_hit(p, a, b))].sum())
-        status = _aggregate_status(reports)
+        status = _aggregate_status(r.status for r in reports)
+        gap_values = [r.gap_mm for r in reports]
         rows.append(
             {
                 **candidate,
                 "margin_mm": margin,
                 "clear": status == "clear",
                 "clearance_status": status,
+                "reserved_status": _aggregate_margin_status(r.reserved_status for r in reports),
+                "alignment_status": _aggregate_margin_status(r.alignment_status for r in reports),
+                "gaussian_status": _aggregate_margin_status(r.gaussian_status for r in reports),
+                "axis_contact": _aggregate_contact(r.axis_contact for r in reports),
                 "clearance_converged": all(r.converged for r in reports),
-                "clearance_gap_mm": max(r.gap_mm for r in reports),
+                "clearance_gap_mm": None if any(g is None for g in gap_values) else max(gap_values),
                 "remaining_mw": amount,
                 "relative_to_removed": amount / float(w.sum()),
             }

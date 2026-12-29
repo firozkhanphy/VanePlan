@@ -380,8 +380,6 @@ class EllipseAndClearanceDiagnostics(unittest.TestCase):
         self.assertTrue(np.all(np.abs(exact[:200] - exact[200:]) <= step_dist + 1e-11))
 
     def test_ellipse_invalid_and_unconverged_fallback(self):
-        from unittest.mock import patch
-
         from bench import _ellipse_lower_bound
 
         with self.assertRaises(ValueError):
@@ -400,52 +398,62 @@ class EllipseAndClearanceDiagnostics(unittest.TestCase):
         np.testing.assert_allclose(got, _ellipse_lower_bound(pts, (10.0, 5.0)))
 
         d = demo()
-        def fake_unconv(uv, size, **kwargs):
-            return _ellipse_lower_bound(uv, size), {"converged": False, "unconverged_count": len(uv)}
-        with patch("bench.ellipse_signed_distance", side_effect=fake_unconv):
-            cr = clearance_report(d.beams[1], d.plates[0])
+        off_axis = replace(d.beams[1], start=(260, 3, 1), end=(0, 3, 1))
+        cr = clearance_report(off_axis, d.plates[0], ellipse_max_iter=0)
         self.assertFalse(cr.converged)
         self.assertFalse(cr.ellipse_converged)
         self.assertEqual(cr.stop_reason, "ellipse_unconverged")
         self.assertEqual(cr.geometry_bound, "conservative_ellipse_fallback")
         self.assertEqual(cr.status, "unresolved")
+        self.assertIsNone(cr.upper_bound_mm)
+        self.assertIsNone(cr.gap_mm)
         self.assertTrue(math.isfinite(cr.lower_bound_mm))
 
     def test_case_05_and_all_57_elliptical_sweep_candidates(self):
         d = demo()
         base = d.plates[0]
-        # Former Case 05 (-35 deg, scale 1.0) is actually clear with exact ellipse distance.
+        # Historical v0.3.0 Case 05 (-35 deg, scale 1.0) is actually clear with exact ellipse distance.
         p35 = replace(base, az=-35)
         r35_out = clearance_report(d.beams[0], p35)
         r35_ret = clearance_report(d.beams[1], p35)
         self.assertEqual(r35_out.status, "clear")
         self.assertEqual(r35_ret.status, "clear")
+        self.assertEqual(r35_ret.axis_contact, "separated")
+        self.assertIs(r35_ret.axis_intersects, False)
         self.assertAlmostEqual(r35_ret.lower_bound_mm, 0.59879, delta=0.002)
         self.assertAlmostEqual(r35_ret.upper_bound_mm, 0.60078, delta=0.002)
         self.assertTrue(r35_ret.converged)
 
-        # Updated Case 05 (-45 deg, scale 1.0): Outbound breaches reserve only; Return breaches k*w.
+        # Reselected Case 05 (-45 deg, scale 1.0): Outbound breaches reserve only;
+        # Return breaches alignment envelope while centred Gaussian contour stays clear.
         p45 = replace(base, az=-45)
         r45_out = clearance_report(d.beams[0], p45)
         r45_ret = clearance_report(d.beams[1], p45)
         self.assertEqual(r45_out.status, "reserve_exceeded")
-        self.assertLess(r45_out.upper_bound_mm, 0.0)
-        self.assertGreater(r45_out.raw_upper_bound_mm, 0.0)
-        self.assertEqual(r45_ret.status, "envelope_violation")
-        self.assertLess(r45_ret.raw_upper_bound_mm, 0.0)
-        self.assertFalse(r45_ret.axis_intersects)
+        self.assertEqual(r45_out.reserved_status, "violated")
+        self.assertEqual(r45_out.alignment_status, "clear")
+        self.assertEqual(r45_out.gaussian_status, "clear")
+        self.assertEqual(r45_ret.status, "alignment_violation")
+        self.assertEqual(r45_ret.reserved_status, "violated")
+        self.assertEqual(r45_ret.alignment_status, "violated")
+        self.assertEqual(r45_ret.gaussian_status, "clear")
+        self.assertAlmostEqual(r45_ret.gaussian_upper_bound_mm, 0.331124, delta=0.002)
+        self.assertAlmostEqual(r45_ret.alignment_upper_bound_mm, -0.057076, delta=0.002)
+        self.assertAlmostEqual(r45_ret.upper_bound_mm, -0.207076, delta=0.002)
+        self.assertIs(r45_ret.axis_intersects, False)
 
-        # Independently verify all 57 elliptical candidates with 60-digit Decimal distance.
+        # Independently verify all 57 elliptical candidates and shape clear counts.
         rows = sweep(d, 0, range(-45, 46, 5), [0.95, 1.0, 1.05], order=9, compare=True)
+        self.assertEqual(sum(r["clear"] for r in rows), 111)
+        self.assertEqual(sum(r["clear"] for r in rows if r["shape"] == "ellipse"), 51)
+        self.assertEqual(sum(r["clear"] for r in rows if r["shape"] == "circle"), 17)
+        self.assertEqual(sum(r["clear"] for r in rows if r["shape"] == "box"), 43)
         ell_rows = [r for r in rows if r["shape"] == "ellipse"]
         self.assertEqual(len(ell_rows), 57)
-        self.assertEqual(sum(r["clear"] for r in ell_rows), 51)
-        self.assertEqual(sum(r["clear"] for r in rows), 111)
         for row in ell_rows:
             p = replace(base, az=row["degrees"], hole=(row["half_u_mm"], row["half_v_mm"]))
             self.assertEqual(row["clear"], row["clearance_status"] == "clear")
             self.assertTrue(row["clearance_converged"])
-            # Independent check of minimum margin along the Return and Outbound beams.
             indep_min = math.inf
             for beam in d.beams:
                 start = (np.asarray(beam.start, float) - p.center) @ p.axes
@@ -463,6 +471,101 @@ class EllipseAndClearanceDiagnostics(unittest.TestCase):
             if abs(indep_min) > 0.005:
                 self.assertEqual(row["clear"], indep_min >= 0.0, (row, indep_min))
 
+    def test_review_reproduction_probes_and_contact_cases(self):
+        from bench import _segment_plate_contact
+
+        p = Plate("p", (0, 0, 0), opening="solid", outer=(2, 2), thickness=2)
+        # 1. Exact Euclidean exterior box corner distance = hypot(3, 4) = 5 mm.
+        corner = Beam("b", (-0.5, 5, 6), (0.5, 5, 6))
+        expected_corner = 5.0 - float(corner.envelope(1.0))
+        rc = clearance_report(corner, p)
+        self.assertEqual(rc.geometry_bound, "exact_plate_distance")
+        self.assertEqual(rc.axis_distance_mm, 5.0)
+        self.assertLessEqual(rc.lower_bound_mm, expected_corner)
+        self.assertGreaterEqual(rc.upper_bound_mm, expected_corner)
+        self.assertEqual(rc.status, "clear")
+
+        # 2. Non-power-of-two max_points=5 must never allocate > 5 active points.
+        rb = clearance_report(corner, p, max_points=5)
+        self.assertLessEqual(rb.max_active_points, 5)
+        self.assertEqual(rb.stop_reason, "max_points")
+        self.assertFalse(rb.converged)
+        self.assertLessEqual(rb.lower_bound_mm, expected_corner)
+        self.assertGreaterEqual(rb.upper_bound_mm, expected_corner)
+
+        # 3. Independent full-segment axis contact for zero and thin plates.
+        ax = Beam("b", (-1, 0, 0), (2, 0, 0))
+        for thickness in (0.0, 0.0005):
+            rc_hit = clearance_report(ax, replace(p, thickness=thickness))
+            self.assertEqual(rc_hit.axis_contact, "contact")
+            self.assertIs(rc_hit.axis_intersects, True)
+            self.assertEqual(rc_hit.status, "axis_contact")
+            self.assertEqual(rc_hit.gaussian_status, "violated")
+
+        # Additional contact predicates: endpoint, bore wall, parallel, separated, rim ambiguity.
+        self.assertEqual(
+            _segment_plate_contact(Beam("b", (0, 0, 0), (1, 0, 0)), replace(p, thickness=0)),
+            "contact",
+        )
+        self.assertEqual(
+            _segment_plate_contact(
+                Beam("b", (-1, 0, 0), (1, 4, 0)),
+                Plate("q", (0, 0, 0), outer=(8, 7), hole=(3, 2), thickness=2),
+            ),
+            "contact",
+        )
+        self.assertEqual(
+            _segment_plate_contact(
+                Beam("b", (-5, 1, 0), (5, 1, 0)),
+                Plate("q", (0, 0, 0), outer=(8, 7), opening="box", hole=(3, 2), thickness=2),
+            ),
+            "separated",
+        )
+        self.assertEqual(
+            _segment_plate_contact(Beam("b", (0, -1, 0), (0, 1, 0)), replace(p, thickness=0)),
+            "contact",
+        )
+        self.assertEqual(
+            _segment_plate_contact(Beam("b", (-5, 0, 0), (-1.01, 0, 0)), p),
+            "separated",
+        )
+        # Rim contact within float rounding surfaces ambiguity instead of claiming separated.
+        self.assertIn(
+            _segment_plate_contact(Beam("b", (-1, 2, 0), (1, 2, 0)), replace(p, thickness=0)),
+            ("contact", "unresolved"),
+        )
+
+        # 4. Alignment witness at -1e-8 mm: must not claim reserve-only failure at 0.002 mm precision.
+        y = 2.0 + math.sqrt(-math.log(1e-6) / 2.0) - 1e-8
+        leg = Beam("b", (-1, y, 0), (2, y, 0), waist_s=1.0)
+        ra = clearance_report(leg, replace(p, thickness=0))
+        self.assertEqual(ra.reserved_status, "violated")
+        self.assertEqual(ra.alignment_status, "unresolved")
+        self.assertEqual(ra.status, "reserve_exceeded_alignment_unresolved")
+        self.assertLess(ra.alignment_lower_bound_mm, 0.0)
+        self.assertGreaterEqual(ra.alignment_upper_bound_mm, 0.0)
+
+        # 5. Broad plate (1e8 mm) cancellation stress test: must not falsely clear.
+        big = Plate("broad", (0, -1e8, 0), opening="solid", outer=(1e8, 2))
+        y_edge = 2.778260883878466
+        edge = Beam("leg", (0, y_edge, 0), (0, y_edge + 3, 0))
+        rs = clearance_report(edge, big, precision=5e-10)
+        self.assertNotEqual(rs.status, "clear")
+        self.assertFalse(rs.converged)
+        self.assertEqual(rs.stop_reason, "roundoff_limit")
+        self.assertEqual(rs.reserved_status, "unresolved")
+        self.assertEqual(rs.alignment_status, "clear")
+        self.assertLessEqual(rs.lower_bound_mm, y_edge - float(edge.envelope(0.0)))
+        self.assertGreaterEqual(rs.upper_bound_mm, y_edge - float(edge.envelope(0.0)))
+
+        # 6. PR #4 A4 extreme-scale ellipse tangent: contact must not falsely claim separated.
+        a4_p = Plate("p", (0, 0, 0), outline="ellipse", opening="solid", outer=(0.0001, 0.0001))
+        a4_b = Beam("b", (0, 10000000.0, -9999999.999858579), (0, -10000000.0, 10000000.000141421))
+        r_a4 = clearance_report(a4_b, a4_p)
+        self.assertEqual(r_a4.axis_contact, "unresolved")
+        self.assertIsNone(r_a4.axis_intersects)
+        self.assertEqual(r_a4.status, "gaussian_violation")
+
     def test_circle_box_solid_and_unresolved_diagnostics(self):
         b = Beam("Signal", (-30, 0, 0), (30, 0, 0), waist=0.65, reserve=0.15)
         # Circle exact check.
@@ -477,29 +580,30 @@ class EllipseAndClearanceDiagnostics(unittest.TestCase):
         r_box = clearance_report(b, p_box)
         self.assertEqual(r_box.geometry_bound, "exact_plate_distance")
         self.assertAlmostEqual(r_box.lower_bound_mm, 2.5 - b.envelope(30), delta=0.003)
-        # Beam passing outside a box outer corner uses conservative lower bound -> unresolved if < 0.
+        # Beam passing outside a box outer corner uses exact Euclidean hypot distance.
         p_outer = Plate("Tab", (0, 0, 0), outline="box", outer=(5, 5), opening="solid", thickness=0)
         env_mid = float(b.envelope(30))
-        # Point at (5 + d, 5 + d): max excess = d, true Euclidean = sqrt(2)*d.
         d_gap = env_mid * 0.85
         b_corner = replace(
             b, start=(-30, 5 + d_gap, 5 + d_gap), end=(30, 5 + d_gap, 5 + d_gap)
         )
         r_corner = clearance_report(b_corner, p_outer)
-        self.assertEqual(r_corner.geometry_bound, "conservative_box_corner_bound")
-        self.assertEqual(r_corner.status, "unresolved")
-        self.assertLess(r_corner.lower_bound_mm, 0.0)
-        self.assertGreater(math.sqrt(2) * d_gap - env_mid, 0.0)
-        # Direct hit on solid plate flags axis_intersects and envelope_violation.
+        self.assertEqual(r_corner.geometry_bound, "exact_plate_distance")
+        self.assertEqual(r_corner.status, "clear")
+        self.assertAlmostEqual(
+            r_corner.upper_bound_mm, math.sqrt(2) * d_gap - env_mid, delta=0.003
+        )
+        # Direct hit on solid plate flags axis_intersects=True and axis_contact.
         r_hit = clearance_report(b, p_outer)
-        self.assertTrue(r_hit.axis_intersects)
-        self.assertEqual(r_hit.status, "envelope_violation")
-        self.assertEqual(r_hit.axis_distance_mm, 0.0)
+        self.assertIs(r_hit.axis_intersects, True)
+        self.assertEqual(r_hit.axis_contact, "contact")
+        self.assertEqual(r_hit.status, "axis_contact")
         # Forced max_points stop near boundary reports unresolved and not converged.
         d = demo()
         p_edge = replace(d.plates[0], az=-43)
         r_unres = clearance_report(d.beams[1], p_edge, max_points=4)
         self.assertFalse(r_unres.converged)
+        self.assertLessEqual(r_unres.max_active_points, 4)
         self.assertEqual(r_unres.stop_reason, "max_points")
         self.assertEqual(r_unres.status, "unresolved")
         # Forced max_depth=1 stops unresolved without crashing.
@@ -516,10 +620,42 @@ class EllipseAndClearanceDiagnostics(unittest.TestCase):
         self.assertGreaterEqual(r_straddle.upper_bound_mm, 0.0)
         # analyse() checks include diagnostics and remain strictly finite JSON.
         res = analyse(d, order=8)
-        self.assertIn("status", res["checks"][0])
-        self.assertIn("converged", res["checks"][0])
-        self.assertIn("gap_mm", res["checks"][0])
+        self.assertEqual(res["clearance_status"], "clear")
+        for key in (
+            "status",
+            "reserved_status",
+            "alignment_status",
+            "gaussian_status",
+            "axis_contact",
+            "converged",
+            "gap_mm",
+            "roundoff_bound_mm",
+            "subdivision_bound_mm",
+        ):
+            self.assertIn(key, res["checks"][0])
         json.dumps(res, allow_nan=False)
+
+    def test_rolled_elevated_invariance_and_fixed_power(self):
+        base_p = Plate("p", (0, 0, 0), outer=(12, 8), opening="ellipse", hole=(6, 3), thickness=2)
+        base_b = Beam("b", (-30, 1.5, 0.5), (30, 1.5, 0.5), waist=0.7, pointing_mrad=0.3)
+        moved_p = replace(base_p, center=(42, -17, 91), az=46, el=33, roll=72)
+        a_m = (np.asarray(base_b.start) @ base_p.axes @ moved_p.axes.T + moved_p.center).tolist()
+        b_m = (np.asarray(base_b.end) @ base_p.axes @ moved_p.axes.T + moved_p.center).tolist()
+        moved_b = replace(base_b, start=a_m, end=b_m)
+        cr0 = clearance_report(base_b, base_p)
+        cr1 = clearance_report(moved_b, moved_p)
+        self.assertEqual(cr0.status, "clear")
+        self.assertEqual(cr1.status, "clear")
+        self.assertAlmostEqual(cr0.lower_bound_mm, cr1.lower_bound_mm, places=10)
+        self.assertAlmostEqual(cr0.upper_bound_mm, cr1.upper_bound_mm, places=10)
+        self.assertAlmostEqual(cr0.gaussian_lower_bound_mm, cr1.gaussian_lower_bound_mm, places=10)
+        self.assertEqual(cr0.axis_contact, cr1.axis_contact)
+        # Fixed-geometry power invariance against VALIDATION.md demo baseline (order 16, seed 17).
+        d = demo()
+        p35 = replace(d, plates=(replace(d.plates[0], az=-35),))
+        r_pair = analyse(p35, order=16, seed=17)["pairs"][0]
+        self.assertAlmostEqual(r_pair["bare_mw"] * 1e6, 475.367, delta=0.05)
+        self.assertAlmostEqual(r_pair["remaining_mw"] * 1e6, 8.624, delta=0.05)
 
 
 if __name__ == "__main__":
