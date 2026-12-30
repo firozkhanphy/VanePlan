@@ -2,6 +2,12 @@
 
 This document separates **observed v0.3.0 behavior** from **proposed acceptance tests**. All numerical cases below are synthetic. Passing them demonstrates agreement with a stated model over tested inputs. Physical validation also requires independent measurements or justified external comparisons with traceable uncertainties.
 
+## Desktop baffle explorer
+
+On the current source branch, install the desktop extra and run `python -m unittest -v test_explorer test_desktop` with `QT_QPA_PLATFORM=offscreen`. Repeat with `QT_SCALE_FACTOR=1.5`. Test the installed `vaneplan-desktop --smoke-test` outside the source directory.
+
+Use the [synthetic example](docs/baffle-explorer.md) to check selection from both plot and table, the linear and logarithmic scales, the separate no-hit band and the matched current marker. A filter must preserve the identity of each visible row and CSV must retain the full sweep. Preview multiple rows, cancel, apply a clear row and undo. Check that the original scene survives preview and undo, no previous scatter paths appear in the preview and an edit invalidates cached candidates. Check a lower-bound-only engine and one supplying explicit violations and unresolved diagnostics. The highlighted frontier describes the observed grid at one sampling setting.
+
 ## Reproduce the baseline
 
 Use a fresh checkout of [f3abb65a91b88befe9c07cda50f574f3d117b2fb](https://github.com/firozkhanphy/VanePlan/tree/f3abb65a91b88befe9c07cda50f574f3d117b2fb) and an isolated Python environment. Run from the repository root. Choose a new output directory each time. The study writes named files and can overwrite an old run. Use Node.js 18+ for the offline parity check.

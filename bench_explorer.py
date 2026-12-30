@@ -1,0 +1,813 @@
+"""Interactive inspection of an existing baffle sweep. No simulation runs here."""
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from bench import apply_candidate
+from bench_view import View
+
+SHAPES = {"ellipse": "Ellipse", "circle": "Circle", "box": "Rectangle", "solid": "Solid"}
+AXES = {"az": "Azimuth", "el": "Elevation", "roll": "Roll"}
+VIOLATIONS = {
+    "axis_contact": "Axis contact",
+    "gaussian_violation": "Gaussian envelope violated",
+    "alignment_violation": "Alignment allowance violated",
+    "reserve_exceeded": "Reserve violated",
+    "reserve_exceeded_alignment_unresolved": "Reserve violated · alignment unresolved",
+    "envelope_violation": "Protected envelope violated",
+}
+COLORS = {"Clear": "#00796e", "Violated": "#bb3b26", "Unresolved": "#a46100"}
+BLUE = "#155fd0"
+VIOLET = "#7655b9"
+INK = "#162f48"
+MUTED = "#53697e"
+CENTER = Qt.AlignmentFlag.AlignCenter
+
+
+def feasibility(row):
+    """Legacy main supplies only a lower bound. A negative one cannot establish contact."""
+    status = row.get("clearance_status")
+    if status in VIOLATIONS:
+        return "Violated"
+    if row["clear"] and status in (None, "clear"):
+        return "Clear"
+    return "Unresolved"
+
+
+def frontier(rows):
+    """Indices of observed trade-offs on the full grid. Keep exact ties together."""
+    eligible = [
+        i
+        for i, r in enumerate(rows)
+        if feasibility(r) == "Clear"
+        and r["remaining_mw"] > 0
+        and r.get("clearance_converged", True)
+    ]
+
+    # At most 500 rows. Dominance requires at least one strict improvement.
+    def dominates(a, b):
+        return (
+            a["margin_mm"] >= b["margin_mm"]
+            and a["remaining_mw"] <= b["remaining_mw"]
+            and (a["margin_mm"] > b["margin_mm"] or a["remaining_mw"] < b["remaining_mw"])
+        )
+
+    return {i for i in eligible if not any(dominates(rows[j], rows[i]) for j in eligible)}
+
+
+def filtered(rows, shape, state, front_only, front):
+    return [
+        i
+        for i, r in enumerate(rows)
+        if (not shape or r["shape"] == shape)
+        and (not state or feasibility(r) == state)
+        and (not front_only or i in front)
+    ]
+
+
+def current_point(results, order, seed):
+    """The committed scene uses the same receiver, sample order and scramble."""
+    if not results or results.get("seed") != seed or results.get("samples_per_pair") != 2**order:
+        return None
+    pairs = results["pairs"]
+    margin = results["min_margin_mm"]
+    if len({r["receiver"] for r in pairs}) != 1 or margin is None:
+        return None
+    return margin, math.fsum(r["remaining_mw"] for r in pairs)
+
+
+def unit(mw):
+    for factor, name in ((0.001, "W"), (1, "mW"), (1e3, "µW"), (1e6, "nW"), (1e9, "pW")):
+        if mw * factor >= 1:
+            return factor, name
+    return (1e12, "fW") if mw else (1, "mW")
+
+
+def power_text(mw):
+    factor, name = unit(mw)
+    return f"{mw * factor:.5g} {name}" if mw else "No hits"
+
+
+def comparison(mw, current):
+    if current is None:
+        return "Unavailable · no matched analysis"
+    before = current[1]
+    if not before or not mw:
+        return "Unavailable · no hits in one or both designs"
+    change = (mw - before) / before
+    if abs(change) < 1e-12:
+        return "Same sampled power as current"
+    if abs(change) < 0.00005:
+        return "Within 0.005% of current power"
+    # Never round a nonzero estimate to a claim of complete suppression.
+    if change <= -0.99995:
+        return ">99.99% lower than current"
+    direction = "lower" if change < 0 else "higher"
+    return f"{abs(change):.2%} {direction} than current"
+
+
+def marker(p, point, shape, state):
+    """Geometry by silhouette, feasibility by fill and stroke as well as color."""
+    color = QColor(COLORS[state])
+    p.setPen(QPen(color, 1.65))
+    p.setBrush(color if state == "Clear" else QColor("white"))
+    x, y = point.x(), point.y()
+    if shape == "ellipse":
+        p.drawEllipse(point, 6, 3)
+    elif shape == "circle":
+        p.drawEllipse(point, 4.5, 4.5)
+    else:
+        p.drawRect(QRectF(x - 4.5, y - 4.5, 9, 9))
+    if state == "Violated":
+        for dy in (-4, 4):
+            p.drawLine(QPointF(x - 4, y - dy), QPointF(x + 4, y + dy))
+    elif shape == "solid":
+        p.setPen(QPen(QColor("white") if state == "Clear" else color, 1.5))
+        p.drawLine(QPointF(x - 3, y), QPointF(x + 3, y))
+
+
+def ring(p, point, color, radius):
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(color), 2))
+    p.drawEllipse(point, radius, radius)
+
+
+def ticks(lo, hi, count):
+    """Choose legible 1, 2, 5 steps in display units."""
+    raw = (hi - lo) / max(1, count)
+    base = 10 ** math.floor(math.log10(raw))
+    step = next(m * base for m in (1, 2, 5, 10) if m * base >= raw)
+    return [i * step for i in range(math.ceil(lo / step), math.floor(hi / step) + 1)]
+
+
+class TradePlot(QWidget):
+    picked = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(480, 240)
+        self.setMouseTracking(True)
+        self.setAccessibleName(
+            "Receiver power versus beam clearance. Select via the candidates table."
+        )
+        self.rows = []
+        self.visible = []
+        self.front = set()
+        self.current = None
+        self.selected = -1
+        self.log = True
+        self.last_click = None
+        self.points = {}
+
+    def nearby(self, point):
+        distances = sorted(
+            (math.hypot(pos.x() - point.x(), pos.y() - point.y()), i)
+            for i, pos in self.points.items()
+        )
+        return [i for d, i in distances if d <= 10]
+
+    def mouseMoveEvent(self, event):
+        choices = self.nearby(event.position())
+        self.setCursor(Qt.CursorShape.PointingHandCursor if choices else Qt.CursorShape.ArrowCursor)
+        if not choices:
+            QToolTip.hideText()
+            return
+        i = self.selected if self.selected in choices else choices[0]
+        r = self.rows[i]
+        text = (
+            f"#{i+1}   {SHAPES[r['shape']]}   {r['degrees']:g}°   ×{r['scale']:g}\n"
+            f"{r['margin_mm']:+.5g} mm   ·   {power_text(r['remaining_mw'])}   ·   {feasibility(r)}"
+        )
+        if len(choices) > 1:
+            text += f"\n{len(choices)} nearby · click again to cycle"
+        QToolTip.showText(event.globalPosition().toPoint(), text, self)
+
+    def mousePressEvent(self, event):
+        choices = self.nearby(event.position())
+        if choices and event.button() == Qt.MouseButton.LeftButton:
+            # Cycle overlapping symbols without jittering their data coordinates.
+            repeat = self.last_click == event.position() and self.selected in choices
+            i = choices.index(self.selected) + 1 if repeat else 0
+            self.last_click = event.position()
+            self.picked.emit(choices[i % len(choices)])
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self.points = {}
+            if not self.visible:
+                p.setPen(QColor(MUTED))
+                p.drawText(self.rect(), CENTER, "No matching candidates. Try a different filter.")
+                return
+            self.draw(p)
+
+    def draw(self, p):
+        data = {i: (self.rows[i]["margin_mm"], self.rows[i]["remaining_mw"]) for i in self.visible}
+        values = list(data.values()) + ([self.current] if self.current else [])
+        xs, powers = zip(*values)
+        positive = [v for v in powers if v > 0]
+        factor, name = unit(max(powers))
+        has_zero = min(powers) == 0
+        low, high = min(0, min(xs)), max(0, max(xs))
+        pad = (high - low or 1) * 0.06
+        low, high = low - pad, high + pad
+        box = QRectF(76, 25, self.width() - 100, self.height() - 79 - 32 * has_zero)
+
+        def x(v):
+            return box.left() + box.width() * (v - low) / (high - low)
+
+        zero_y = box.bottom() + 22
+        p.fillRect(box, QColor("#f6f9fc"))
+        p.fillRect(QRectF(x(0), box.top(), box.right() - x(0), box.height()), QColor("#edf8f6"))
+        if has_zero:
+            band = QRectF(box.left(), zero_y - 12, box.width(), 24)
+            p.fillRect(band, QColor("#f2f1f8"))
+            p.setPen(QColor(MUTED))
+            p.drawText(
+                QRectF(0, zero_y - 11, 68, 22),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                "No hits",
+            )
+        if positive:
+            count = max(2, int(box.height() / 40))
+            if self.log:
+                a, b = math.log10(min(positive) * factor), math.log10(max(positive) * factor)
+                pad = max(0.18, (b - a) * 0.07)
+                a, b = a - pad, b + pad
+                levels = (
+                    ticks(a, b, count)
+                    if b - a < 1
+                    else range(math.ceil(a), math.floor(b) + 1, math.ceil((b - a) / count))
+                )
+                levels = [10**v for v in levels]
+            else:
+                a, b = 0, max(positive) * factor * 1.08
+                levels = ticks(a, b, count)
+
+            def y(value):
+                v = math.log10(value) if self.log else value
+                return box.bottom() - box.height() * (v - a) / (b - a)
+
+            for value in levels:
+                py = y(value)
+                p.setPen(QColor("#dce6ec"))
+                p.drawLine(QPointF(box.left(), py), QPointF(box.right(), py))
+                p.setPen(QColor(MUTED))
+                p.drawText(
+                    QRectF(15, py - 10, 52, 20),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    f"{value:.3g}",
+                )
+            p.save()
+            p.translate(10, box.center().y())
+            p.rotate(-90)
+            p.drawText(QRectF(-110, -10, 220, 20), CENTER, f"Receiver power ({name})")
+            p.restore()
+        else:
+            p.setPen(QColor(MUTED))
+            p.drawText(box, CENTER, "No sampled hits · transmission is unresolved")
+
+        for value in ticks(low, high, int(box.width() / 80)):
+            px = x(value)
+            if value:
+                p.setPen(QColor("#dce6ec"))
+                p.drawLine(QPointF(px, box.top()), QPointF(px, box.bottom()))
+            p.setPen(QColor(INK if not value else MUTED))
+            p.drawText(QRectF(px - 40, self.height() - 49, 80, 20), CENTER, f"{value:.4g}")
+        p.setPen(QColor(INK))
+        p.drawText(
+            QRectF(box.left(), self.height() - 25, box.width(), 20),
+            CENTER,
+            "Beam clearance lower bound (mm)",
+        )
+        p.setPen(QPen(QColor("#50677d"), 1.5, Qt.PenStyle.DashLine))
+        p.drawLine(QPointF(x(0), box.top()), QPointF(x(0), box.bottom() + 34 * has_zero))
+
+        def position(margin, mw):
+            return QPointF(x(margin), y(mw * factor) if mw else zero_y)
+
+        for i, pair in data.items():
+            pos = self.points[i] = position(*pair)
+            marker(p, pos, self.rows[i]["shape"], feasibility(self.rows[i]))
+        for i in self.front.intersection(self.points):
+            ring(p, self.points[i], VIOLET, 8)
+        if self.current:
+            c = position(*self.current)
+            ring(p, c, INK, 10)
+            tag = QRectF(c.x() - 30, 0, 60, 20)
+            p.setPen(QPen(QColor(INK), 1, Qt.PenStyle.DotLine))
+            p.drawLine(c - QPointF(0, 10), tag.center())
+            p.fillRect(tag, QColor(INK))
+            p.setPen(QColor("white"))
+            p.drawText(tag, CENTER, "Current")
+        if self.selected in self.points:
+            pos = self.points[self.selected]
+            marker(p, pos, self.rows[self.selected]["shape"], feasibility(self.rows[self.selected]))
+            ring(p, pos, BLUE, 13)
+
+
+def symbol(shape="circle", state="Clear", outline=None):
+    pix = QPixmap(40, 40)
+    pix.setDevicePixelRatio(2)
+    pix.fill(Qt.GlobalColor.transparent)
+    with QPainter(pix) as p:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if outline:
+            ring(p, QPointF(10, 10), outline, 7)
+        else:
+            marker(p, QPointF(10, 10), shape, state)
+    return pix
+
+
+class Aperture(QWidget):
+    """True aspect ratio in the local plate plane, independent of camera pose."""
+
+    plate = None
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(78)
+        self.setMaximumHeight(135)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+
+    def paintEvent(self, event):
+        if not self.plate:
+            return
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.fillRect(self.rect(), QColor("#f2f6fa"))
+            w, h = self.width(), self.height()
+            a, b = self.plate.outer
+            scale = min((w - 32) / (2 * a), (h - 16) / (2 * b))
+            p.translate(w / 2, h / 2)
+            for shape, (u, v), color in (
+                (self.plate.outline, self.plate.outer, "#bcd2ea"),
+                (self.plate.opening, self.plate.hole, "white"),
+            ):
+                if shape == "solid":
+                    continue
+                p.setPen(QPen(QColor("#395e84"), 1.4))
+                p.setBrush(QColor(color))
+                rect = QRectF(-u * scale, -v * scale, 2 * u * scale, 2 * v * scale)
+                if shape == "ellipse":
+                    p.drawEllipse(rect)
+                else:
+                    p.drawRect(rect)
+            p.setPen(QPen(QColor("#7e94aa"), 1, Qt.PenStyle.DashDotLine))
+            p.drawLine(QPointF(-w / 2 + 8, 0), QPointF(w / 2 - 8, 0))
+            p.drawLine(QPointF(0, -h / 2 + 2), QPointF(0, h / 2 - 2))
+
+
+def label(text="", style=""):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    if style:
+        widget.setStyleSheet(style)
+    return widget
+
+
+def line(*items):
+    layout = QHBoxLayout()
+    layout.setSpacing(8)
+    for it in items:
+        if it is None:
+            layout.addStretch()
+        else:
+            layout.addWidget(it)
+    return layout
+
+
+def card(parent):
+    widget = QFrame(parent)
+    widget.setObjectName("card")
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(15, 11, 15, 12)
+    layout.setSpacing(8)
+    return layout
+
+
+HEADING = "font-size:15px; font-weight:700; color:#152f48"
+SMALL = "font-size:11px; color:#566c82; font-weight:600"
+VALUE = "font-size:21px; font-weight:700; color:#132e47"
+EXPLORER_STYLE = """
+QFrame#card {background:white; border:1px solid #d6e0ea; border-radius:7px}
+QLabel, QScrollArea {background:transparent; border:none}
+QPushButton:checked {color:#135b96;background:#e1efff;border-color:#86add9}
+QPushButton[action="true"]:disabled {background:#dce5ed;color:#6b7b8d;border-color:#dce5ed}
+"""
+
+
+class Explorer(QWidget):
+    """A second page sharing the bench's original table and stable sweep indices."""
+
+    back = Signal()
+    applyRequested = Signal()
+    exportRequested = Signal()
+    canApply = Signal(bool)
+
+    def __init__(self, table):
+        super().__init__()
+        self.table = table
+        table.setWordWrap(False)
+        for column in (1, 2, 3, 4):
+            table.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents
+            )
+        self.scene = None
+        self.setStyleSheet(EXPLORER_STYLE)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 10, 16, 8)
+        root.setSpacing(12)
+        back = QPushButton("‹  Back to bench")
+        back.clicked.connect(self.back)
+        export = QPushButton("Export CSV")
+        export.clicked.connect(self.exportRequested)
+        export.setToolTip("Export the complete sweep, including filtered candidates")
+        self.context = label("", "color:#53697e")
+        root.addLayout(
+            line(
+                back,
+                label("Baffle explorer", "font-size:20px; font-weight:700; color:#095f59"),
+                None,
+                self.context,
+                export,
+            )
+        )
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        root.addLayout(body, 1)
+        left = QVBoxLayout()
+        left.setSpacing(12)
+        body.addLayout(left, 1)
+        self.pages = QStackedWidget()
+        left.addWidget(self.pages, 3)
+        self.make_plot()
+        self.make_preview()
+
+        self.list_panel = card(self)
+        left.addWidget(self.list_panel.parentWidget(), 2)
+        self.shape = QComboBox()
+        self.shape.setAccessibleName("Opening shape filter")
+        self.shape.addItem("All openings", "")
+        for key, name in SHAPES.items():
+            self.shape.addItem(name, key)
+        self.state = QComboBox()
+        self.state.setAccessibleName("Clearance filter")
+        self.state.addItem("All statuses", "")
+        for name in COLORS:
+            self.state.addItem(name, name)
+        self.only = QPushButton("Frontier only")
+        self.only.setCheckable(True)
+        self.only.setToolTip(
+            "Keep clear designs with positive sampled power and no reported refinement failure for which no other "
+            "eligible design has at least as much clearance and at most as much power, "
+            "with one strict improvement. Filters do not change this set."
+        )
+        self.count = label("", SMALL)
+        self.list_panel.addLayout(
+            line(label("Candidates", HEADING), self.count, None, self.shape, self.state, self.only)
+        )
+        self.shape.currentIndexChanged.connect(self.filter)
+        self.state.currentIndexChanged.connect(self.filter)
+        self.only.toggled.connect(self.filter)
+        self.table.itemSelectionChanged.connect(self.inspect)
+        self.plot.picked.connect(self.table.selectRow)
+        self.make_details(body)
+        QShortcut("Esc", self, activated=self.escape)
+
+    def escape(self):
+        if self.preview.isChecked():
+            self.preview.setChecked(False)
+        else:
+            self.back.emit()
+
+    def make_plot(self):
+        layout = card(self)
+        self.pages.addWidget(layout.parentWidget())
+        self.scale = QComboBox()
+        self.scale.addItems(["Linear", "Logarithmic"])
+        self.scale.setCurrentIndex(1)
+        self.scale.setAccessibleName("Power axis scale")
+        self.scale.currentIndexChanged.connect(self.set_scale)
+        layout.addLayout(
+            line(
+                label("Design space", HEADING),
+                label("Lower power ↓   ·   More clearance →", SMALL),
+                None,
+                label("Power axis", SMALL),
+                self.scale,
+            )
+        )
+        self.plot = TradePlot()
+        layout.addWidget(self.plot, 1)
+        legend = QHBoxLayout()
+        legend.setSpacing(4)
+        self.shape_legend = {}
+        for key, name in SHAPES.items():
+            item = label()
+            item.setPixmap(symbol(key))
+            title = label(name)
+            self.shape_legend[key] = (item, title)
+            legend.addWidget(item)
+            legend.addWidget(title)
+        legend.addStretch()
+        for state in COLORS:
+            icon = label()
+            icon.setPixmap(symbol(state=state))
+            legend.addWidget(icon)
+            legend.addWidget(label(state))
+        legend.addStretch()
+        for title, color in (("Frontier", VIOLET), ("Selected", BLUE)):
+            icon = label()
+            icon.setPixmap(symbol(outline=color))
+            legend.addWidget(icon)
+            legend.addWidget(label(title))
+        layout.addLayout(legend)
+
+    def make_preview(self):
+        layout = card(self)
+        self.pages.addWidget(layout.parentWidget())
+        # Reuse the bench renderer with isolated geometry. No result or ray cache.
+        self.view = View()
+        self.view.draw_rays = False
+        toolbar = line(
+            label("3D preview", HEADING), label("Geometry only · rays hidden", SMALL), None
+        )
+        for text, az, el in (("3D", -65, 24), ("Top", -90, 90), ("Side", -90, 0), ("End", 0, 0)):
+            btn = QPushButton(text)
+            btn.clicked.connect(lambda checked=False, a=az, e=el: self.view.orient(a, e))
+            toolbar.addWidget(btn)
+        layout.addLayout(toolbar)
+        layout.addWidget(self.view, 1)
+        layout.addWidget(
+            label(
+                "Unapplied design   /   Drag to orbit   ·   Right drag to pan   ·   Scroll to zoom   ·   Double-click to fit",
+                SMALL,
+            )
+        )
+
+    def make_details(self, body):
+        right = card(self)
+        right.parentWidget().setFixedWidth(326)
+        body.addWidget(right.parentWidget())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        detail = QWidget()
+        detail.setStyleSheet("background:transparent")
+        scroll.setWidget(detail)
+        right.addWidget(scroll, 1)
+        col = QVBoxLayout(detail)
+        col.setContentsMargins(0, 0, 4, 0)
+        col.setSpacing(8)
+        self.title = label("", "font-size:19px; font-weight:700; color:#132e47")
+        self.badge = label()
+        self.rank = label("", SMALL)
+        col.addWidget(self.rank)
+        col.addLayout(line(self.title, None, self.badge))
+        self.drawing = Aperture()
+        col.addWidget(self.drawing, 1)
+        self.geometry = label()
+        self.geometry.setWordWrap(True)
+        col.addWidget(self.geometry)
+        self.power = label("", VALUE)
+        self.change = label()
+        self.reference = label("", SMALL)
+        self.margin = label("", VALUE)
+        self.delta = label()
+        self.diagnostic = label()
+        self.advice = label("", "background:#eef4fa; color:#354f69; padding:9px; border-radius:4px")
+        for text in (self.change, self.diagnostic, self.advice, self.reference):
+            text.setWordWrap(True)
+        for name, widgets in (
+            ("ESTIMATED RECEIVER POWER", (self.power, self.change, self.reference)),
+            ("CLEARANCE LOWER BOUND", (self.margin, self.delta, self.diagnostic)),
+        ):
+            col.addSpacing(5)
+            divider = QFrame()
+            divider.setFixedHeight(1)
+            divider.setStyleSheet("background:#dae4ee")
+            col.addWidget(divider)
+            col.addWidget(label(name, SMALL))
+            for widget in widgets:
+                col.addWidget(widget)
+        col.addWidget(self.advice)
+        col.addStretch(1)
+        self.preview = QPushButton("Preview in 3D")
+        self.preview.setCheckable(True)
+        self.preview.toggled.connect(self.show_preview)
+        self.apply = QPushButton("Apply design")
+        self.apply.setProperty("action", True)
+        self.apply.clicked.connect(self.applyRequested)
+        self.canApply.connect(self.apply.setEnabled)
+        right.addLayout(line(self.preview, self.apply))
+
+    def set_scale(self, index):
+        self.plot.log = bool(index)
+        self.plot.last_click = None
+        self.plot.update()
+
+    def load(self, scene, index, results, rows, order, seed):
+        self.scene, self.index = scene, index
+        self.plot.rows = rows
+        self.plot.current = current_point(results, order, seed)
+        self.plot.front = frontier(rows)
+        self.context.setText(
+            f"{scene.plates[index].name[:28]}    /    {2**order:,} samples per pair    /    Seed {seed}"
+        )
+        for key, widgets in self.shape_legend.items():
+            for widget in widgets:
+                widget.setVisible(any(row["shape"] == key for row in rows))
+        icons = {}
+        front_icon = QIcon(symbol(outline=VIOLET))
+        for i, row in enumerate(rows):
+            key = row["shape"], feasibility(row)
+            if key not in icons:
+                icons[key] = QIcon(symbol(*key))
+            self.table.item(i, 0).setIcon(icons[key])
+            status = self.table.item(i, 6)
+            if "clearance_status" not in row and not row["clear"]:
+                status.setText("Unresolved")
+                status.setToolTip("The lower bound cannot establish a violation.")
+            status.setForeground(QColor(COLORS[key[1]]))
+            for col in range(1, 6):
+                self.table.item(i, col).setTextAlignment(CENTER)
+            if i in self.plot.front:
+                self.table.item(i, 5).setIcon(front_icon)
+        self.view.orient(-65, 24)
+        self.filter()
+
+    def leave(self):
+        """Return the full, unfiltered sweep to the bench tab."""
+        self.preview.setChecked(False)
+        self.shape.setCurrentIndex(0)
+        self.state.setCurrentIndex(0)
+        self.only.setChecked(False)
+
+    def clear(self):
+        self.preview.setChecked(False)
+        self.scene = None
+        self.plot.rows = []
+        self.plot.current = None
+        self.plot.points = {}
+        self.plot.visible = []
+        self.plot.selected = -1
+        self.plot.front.clear()
+        self.leave()
+        self.table.setRowCount(0)
+        self.inspect()
+
+    def filter(self):
+        if self.scene is None:
+            return
+        rows = self.plot.rows
+        visible = filtered(
+            rows,
+            self.shape.currentData(),
+            self.state.currentData(),
+            self.only.isChecked(),
+            self.plot.front,
+        )
+        self.plot.visible = visible
+        allowed = set(visible)
+        selected = self.table.currentRow()
+        self.plot.points = {}
+        self.plot.last_click = None
+        self.count.setText(f"{len(visible)} of {len(rows)}")
+        for i in range(len(rows)):
+            self.table.setRowHidden(i, i not in allowed)
+        if selected not in allowed:
+            if visible:
+                # Do not preselect a zero-hit estimate as a winner over positive estimates.
+                self.table.selectRow(next((i for i in visible if i in self.plot.front), visible[0]))
+            else:
+                self.table.clearSelection()
+                self.table.setCurrentCell(-1, -1)
+        self.inspect()
+
+    def inspect(self):
+        i = self.table.currentRow()
+        valid = i in self.plot.visible and bool(self.table.selectedItems())
+        self.plot.selected = i if valid else -1
+        self.plot.update()
+        self.preview.setEnabled(valid)
+        if not valid:
+            self.canApply.emit(False)
+            self.preview.setChecked(False)
+            self.drawing.plate = None
+            self.drawing.update()
+            self.title.setText("No selection")
+            for item in (
+                self.badge,
+                self.rank,
+                self.geometry,
+                self.change,
+                self.diagnostic,
+                self.reference,
+                self.delta,
+            ):
+                item.clear()
+            self.power.setText("—")
+            self.margin.setText("—")
+            self.advice.setText("Select a candidate or change the filters.")
+            return
+
+        row = self.plot.rows[i]
+        plate = apply_candidate(self.scene.plates[self.index], row)
+        self.drawing.plate = plate
+        self.drawing.update()
+        state = feasibility(row)
+        self.canApply.emit(state == "Clear")
+        self.badge.setText(state)
+        self.badge.setStyleSheet(
+            f"font-weight:700; color:{COLORS[state]}; background:#f2f5f8; padding:5px 8px; border-radius:4px"
+        )
+        self.title.setText(SHAPES[row["shape"]])
+        self.rank.setText(
+            f"CANDIDATE  {i+1:03d}" + ("    /    ON FRONTIER" if i in self.plot.front else "")
+        )
+        u, v = plate.hole
+        dims = (
+            "No opening" if plate.opening == "solid" else f"U × V half sizes   {u:.5g} × {v:.5g} mm"
+        )
+        fixed_angles = "     ".join(
+            f"{name}   {getattr(plate, key):g}°" for key, name in AXES.items() if key != row["axis"]
+        )
+        self.geometry.setText(
+            f"{AXES[row['axis']]}   {row['degrees']:g}°     /     Scale   {row['scale']:g}×\n"
+            f"{fixed_angles}\n{dims}\nThickness   {plate.thickness:g} mm"
+        )
+        mw = row["remaining_mw"]
+        self.power.setText(power_text(mw))
+        self.change.setText(comparison(mw, self.plot.current))
+        self.reference.setText(
+            f"Current   {power_text(self.plot.current[1])}   /   {self.plot.current[0]:+.5g} mm"
+            if self.plot.current
+            else "Current design unavailable at this sampling"
+        )
+        self.margin.setText(f"{row['margin_mm']:+.6g} mm")
+        self.delta.setText(
+            f"{row['margin_mm']-self.plot.current[0]:+.5g} mm vs. current bound"
+            if self.plot.current
+            else ""
+        )
+        status = row.get("clearance_status")
+        if status is None:
+            text = (
+                "Reserved clearance passes."
+                if row["clear"]
+                else "A failed lower bound alone cannot prove a violation."
+            )
+            text += " Detailed diagnostics unavailable."
+        else:
+            text = VIOLATIONS.get(status, state)
+            for key, title in (
+                ("reserved_status", "Reserve"),
+                ("alignment_status", "Alignment"),
+                ("gaussian_status", "Gaussian"),
+                ("axis_contact", "Axis"),
+            ):
+                if key in row:
+                    text += f"\n{title}   {row[key]}"
+            if row.get("clearance_gap_mm") is not None:
+                text += f"\nLargest gap   {row['clearance_gap_mm']:.4g} mm"
+            if not row.get("clearance_converged", True):
+                text += "\nRefinement incomplete"
+        self.diagnostic.setText(text)
+        if not mw:
+            note = "Zero sampled hits cannot prove extinction. Validate with more samples and independent runs."
+        elif state != "Clear":
+            note = "Resolve clearance before applying. More light samples cannot verify beam clearance."
+        else:
+            note = "Verify finalists at higher sampling. Power differences have no uncertainty estimate."
+        self.advice.setText(note)
+        if self.preview.isChecked():
+            self.show_preview(True)
+
+    def show_preview(self, enabled):
+        if enabled:
+            row = self.plot.rows[self.plot.selected]
+            plate = apply_candidate(self.scene.plates[self.index], row)
+            self.view.scene = self.scene.change("plates", self.index, plate)
+            self.view.selection = ("plates", self.index)
+        else:
+            self.view.scene = None
+        self.view.update()
+        self.pages.setCurrentIndex(int(enabled))
+        self.preview.setText("Cancel preview" if enabled else "Preview in 3D")
