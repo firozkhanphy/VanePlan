@@ -13,6 +13,8 @@ Use the [desktop application from source](../README.md#start-with-the-optical-be
 
 ## Decide which candidates to check
 
+Click any table heading for ascending order, again for descending order and a third time to restore solver order. Angles, scales, aperture half sizes (U then V), clearance bounds and power use unrounded values. Power uses one common unit internally and keeps no-hit rows last in both directions. The candidate number stays tied to the original sweep through sorting, filtering, preview and application. The same headings work on the bench tab. CSV always retains the full solver order.
+
 - **Horizontal position** gives the minimum clearance lower bound after reserve across enabled beam legs and baffles. The dashed line marks zero mm. Greater clearance is to the right.
 - **Vertical position** gives estimated direct receiver power summed over enabled sources. Lower is preferable. Switch between logarithmic and linear power to inspect weak signals or compare absolute differences.
 - **Shape** identifies the opening. Filled teal symbols pass the clearance check. Hollow amber symbols are unresolved. Crossed red symbols indicate an explicit solver violation. A negative lower bound alone leaves the result unresolved. A geometric violation does not quantify optical clipping.

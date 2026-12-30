@@ -58,6 +58,23 @@ class SweepData(unittest.TestCase):
         ):
             self.assertEqual(ex.feasibility(candidate(-1, 0, clearance_status=status)), "Violated")
 
+    def test_raw_column_order_and_stable_ties(self):
+        rows = [
+            candidate(-0.2, 1e-6),
+            candidate(-1, 0),
+            candidate(0.1, 5e-9, "box"),
+            candidate(0.1, 1e-6, "circle"),
+        ]
+        for i, row in enumerate(rows):
+            row.update(degrees=(20, -5, -12, 2)[i], scale=(1.0000002, 1.0000001, 2, 1)[i])
+        self.assertEqual(ex.table_order(rows, 1), [2, 1, 3, 0])
+        self.assertEqual(ex.table_order(rows, 2), [3, 1, 0, 2])
+        self.assertEqual(ex.table_order(rows, 3, True), [3, 0, 1, 2])
+        self.assertEqual(ex.table_order(rows, 4), [1, 0, 2, 3])
+        self.assertEqual(ex.table_order(rows, 5), [2, 0, 3, 1])
+        self.assertEqual(ex.table_order(rows, 5, True), [0, 3, 2, 1])
+        self.assertEqual(ex.table_order(rows, -1), [0, 1, 2, 3])
+
     def test_matched_reference_and_units(self):
         r = dict(
             samples_per_pair=4096,
@@ -150,6 +167,65 @@ class ExplorerDesktop(unittest.TestCase):
         w.apply_row()
         self.assertEqual(w.scene.plates[0].opening, "box")
         self.assertEqual(w.scene.plates[0].az, 20)
+
+    def click_header(self, column):
+        h = self.w.sweep_table.horizontalHeader()
+        pos = h.viewport().rect().center()
+        pos.setX(h.sectionViewportPosition(column) + h.sectionSize(column) // 2)
+        QTest.mouseClick(h.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        self.app.processEvents()
+
+    def test_sorted_selection_preview_apply_undo_and_csv(self):
+        w, e = self.w, self.e
+        before = w.scene.json()
+        rows = [
+            candidate(0.1, 1e-6),
+            candidate(-0.1, 0),
+            candidate(0.3, 2e-9, "box"),
+            candidate(0.4, 1.1e-7, "box"),
+        ]
+        for i, r in enumerate(rows):
+            r.update(degrees=(25, -5, 15, -20)[i], scale=1 + i / 10, half_u_mm=7 + i)
+        self.load(rows)
+        w.sweep_table.selectRow(0)
+        self.click_header(5)
+        self.assertEqual(e.order, [2, 3, 0, 1])
+        self.assertEqual(w.sweep_table.currentRow(), 2)
+        self.assertEqual(e.plot.selected, 0)
+        self.assertEqual(w.sweep_table.item(0, 5).text(), "2 pW")
+        self.click_header(5)
+        self.assertEqual(e.order, [0, 3, 2, 1])
+        self.click_header(5)
+        self.assertEqual(e.order, [0, 1, 2, 3])
+        self.click_header(1)
+        e.shape.setCurrentIndex(e.shape.findData("box"))
+        self.app.processEvents()
+        self.assertEqual([e.order[p] for p in range(4) if not w.sweep_table.isRowHidden(p)], [3, 2])
+        QTest.mouseClick(e.plot, Qt.MouseButton.LeftButton, pos=e.plot.points[3].toPoint())
+        self.assertEqual(w.sweep_table.currentRow(), 0)
+        self.assertEqual(e.plot.selected, 3)
+        e.preview.click()
+        self.click_header(4)
+        self.assertEqual(e.view.scene.plates[0].az, -20)
+        self.assertEqual(e.selected_candidate(), 3)
+        w.sweep_table.selectRow(2)
+        self.click_header(2)
+        self.assertEqual(e.plot.selected, 2)
+        self.assertIn("003", e.rank.text())
+        expected = ui.apply_candidate(w.scene.plates[0], rows[2])
+        self.assertEqual(e.view.scene.plates[0], expected)
+        self.assertEqual(e.drawing.plate, expected)
+        with (
+            patch.object(ui.QFileDialog, "getSaveFileName", return_value=("grid.csv", "")),
+            patch.object(ui, "write_csv") as write,
+        ):
+            e.exportRequested.emit()
+            self.assertEqual([r["degrees"] for r in write.call_args.args[1]], [25, -5, 15, -20])
+        e.apply.click()
+        self.assertEqual(w.scene.plates[0], expected)
+        w.revert()
+        self.assertEqual(w.scene.json(), before)
+        self.assertFalse(e.order)
 
     def test_empty_filter_and_explicit_violation(self):
         w, e = self.w, self.e

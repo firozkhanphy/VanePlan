@@ -831,7 +831,7 @@ class Window(QMainWindow):
             self.warn(e)
 
     def apply_row(self):
-        j = self.sweep_table.currentRow()
+        j = self.explorer.selected_candidate()
         if not self.rows or j < 0 or self.explorer.plot.selected != j:
             return
         r = self.rows[j]

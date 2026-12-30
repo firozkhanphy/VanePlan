@@ -2,7 +2,7 @@
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -79,6 +79,27 @@ def filtered(rows, shape, state, front_only, front):
         and (not state or feasibility(r) == state)
         and (not front_only or i in front)
     ]
+
+
+def table_order(rows, column, descending=False):
+    """Return solver indices. Stable ties and reset always use solver order."""
+    ids = list(range(len(rows)))
+    if column < 0:
+        return ids
+    key = (
+        lambda r: SHAPES[r["shape"]],
+        lambda r: r["degrees"],
+        lambda r: r["scale"],
+        lambda r: (r["half_u_mm"], r["half_v_mm"]),
+        lambda r: r["margin_mm"],
+        lambda r: r["remaining_mw"],
+        lambda r: (feasibility(r), r.get("clearance_status") or ""),
+    )[column]
+    ids.sort(key=lambda i: key(rows[i]), reverse=descending)
+    if column == 5:
+        # A zero estimate supplies no evidence of extinction, in either direction.
+        ids.sort(key=lambda i: rows[i]["remaining_mw"] == 0)
+    return ids
 
 
 def current_point(results, order, seed):
@@ -424,6 +445,14 @@ class Explorer(QWidget):
     def __init__(self, table):
         super().__init__()
         self.table = table
+        self.order = []
+        header = table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setToolTip("Click to sort ascending, descending, then restore sweep order")
+        # Qt toggles its indicator before sectionClicked. Own the three-state cycle.
+        self.sort_column = -1
+        self.descending = False
+        header.sectionClicked.connect(self.sort_table)
         table.setWordWrap(False)
         for column in (1, 2, 3, 4):
             table.horizontalHeader().setSectionResizeMode(
@@ -487,7 +516,7 @@ class Explorer(QWidget):
         self.state.currentIndexChanged.connect(self.filter)
         self.only.toggled.connect(self.filter)
         self.table.itemSelectionChanged.connect(self.inspect)
-        self.plot.picked.connect(self.table.selectRow)
+        self.plot.picked.connect(self.select_candidate)
         self.make_details(body)
         QShortcut("Esc", self, activated=self.escape)
 
@@ -625,6 +654,7 @@ class Explorer(QWidget):
 
     def load(self, scene, index, results, rows, order, seed):
         self.scene, self.index = scene, index
+        self.order = list(range(len(rows)))
         self.plot.rows = rows
         self.plot.current = current_point(results, order, seed)
         self.plot.front = frontier(rows)
@@ -653,6 +683,47 @@ class Explorer(QWidget):
         self.view.orient(-65, 24)
         self.filter()
 
+    def selected_candidate(self):
+        pos = self.table.currentRow()
+        if 0 <= pos < len(self.order) and self.table.selectedItems():
+            return self.order[pos]
+        return -1
+
+    def select_candidate(self, candidate):
+        if candidate in self.plot.visible:
+            self.table.selectRow(self.order.index(candidate))
+
+    def sort_table(self, column):
+        if not self.order:
+            return
+        selected = self.selected_candidate()
+        if self.sort_column != column:
+            self.sort_column, self.descending = column, False
+        elif not self.descending:
+            self.descending = True
+        else:
+            self.sort_column, self.descending = -1, False
+        header = self.table.horizontalHeader()
+        header.setSortIndicatorShown(self.sort_column >= 0)
+        header.setSortIndicator(
+            self.sort_column,
+            Qt.SortOrder.DescendingOrder if self.descending else Qt.SortOrder.AscendingOrder,
+        )
+        # Move the existing decorated cells together. No observer sees a partial permutation.
+        with QSignalBlocker(self.table):
+            cells = {
+                i: [self.table.takeItem(pos, c) for c in range(self.table.columnCount())]
+                for pos, i in enumerate(self.order)
+            }
+            self.order = table_order(self.plot.rows, self.sort_column, self.descending)
+            visible = set(self.plot.visible)
+            for pos, i in enumerate(self.order):
+                for c, item in enumerate(cells[i]):
+                    self.table.setItem(pos, c, item)
+                self.table.setRowHidden(pos, i not in visible)
+            self.select_candidate(selected)
+        self.inspect()
+
     def leave(self):
         """Return the full, unfiltered sweep to the bench tab."""
         self.preview.setChecked(False)
@@ -663,6 +734,9 @@ class Explorer(QWidget):
     def clear(self):
         self.preview.setChecked(False)
         self.scene = None
+        self.order = []
+        self.sort_column, self.descending = -1, False
+        self.table.horizontalHeader().setSortIndicatorShown(False)
         self.plot.rows = []
         self.plot.current = None
         self.plot.points = {}
@@ -686,24 +760,26 @@ class Explorer(QWidget):
         )
         self.plot.visible = visible
         allowed = set(visible)
-        selected = self.table.currentRow()
+        selected = self.selected_candidate()
         self.plot.points = {}
         self.plot.last_click = None
         self.count.setText(f"{len(visible)} of {len(rows)}")
-        for i in range(len(rows)):
-            self.table.setRowHidden(i, i not in allowed)
+        for pos, i in enumerate(self.order):
+            self.table.setRowHidden(pos, i not in allowed)
         if selected not in allowed:
             if visible:
                 # Do not preselect a zero-hit estimate as a winner over positive estimates.
-                self.table.selectRow(next((i for i in visible if i in self.plot.front), visible[0]))
+                self.select_candidate(
+                    next((i for i in visible if i in self.plot.front), visible[0])
+                )
             else:
                 self.table.clearSelection()
                 self.table.setCurrentCell(-1, -1)
         self.inspect()
 
     def inspect(self):
-        i = self.table.currentRow()
-        valid = i in self.plot.visible and bool(self.table.selectedItems())
+        i = self.selected_candidate()
+        valid = i in self.plot.visible
         self.plot.selected = i if valid else -1
         self.plot.update()
         self.preview.setEnabled(valid)
