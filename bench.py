@@ -14,9 +14,18 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import qmc
 
+from baffle_profile import (
+    AxisymmetricProfile,
+    ProfileBaffle,
+    profile_distance_local,
+    profile_first_hit,
+    segment_profile_contact,
+)
+
 Vec = tuple[float, float, float]
 EPS = 1e-10
 SCHEMA = "vaneplan.bench/1"
+SCHEMA_PROFILES = "vaneplan.bench/2"
 
 
 def numbers(values):
@@ -217,6 +226,7 @@ class Bench:
     plates: tuple = ()
     sources: tuple = ()
     receivers: tuple = ()
+    baffles: tuple = ()
 
     def __post_init__(self):
         names = set()
@@ -230,12 +240,26 @@ class Bench:
                         "Each component must have a unique name and the right type."
                     )
                 names.add(item.name)
+        if not isinstance(self.baffles, (tuple, list)) or len(self.baffles) > 100:
+            raise ValueError("Use lists of up to 100 objects per type.")
+        for item in self.baffles:
+            if type(item) != ProfileBaffle or item.name in names:
+                raise ValueError(
+                    "Each component must have a unique name and the right type."
+                )
+            names.add(item.name)
 
     def json(self):
-        return (
-            json.dumps({"schema": SCHEMA, **asdict(self)}, indent=2, allow_nan=False)
-            + "\n"
-        )
+        payload = {
+            "schema": SCHEMA_PROFILES if self.baffles else SCHEMA,
+            "beams": [asdict(x) for x in self.beams],
+            "plates": [asdict(x) for x in self.plates],
+            "sources": [asdict(x) for x in self.sources],
+            "receivers": [asdict(x) for x in self.receivers],
+        }
+        if self.baffles:
+            payload["baffles"] = [b.to_dict() for b in self.baffles]
+        return json.dumps(payload, indent=2, allow_nan=False) + "\n"
 
     def change(self, key, i, obj):
         values = list(getattr(self, key))
@@ -253,18 +277,35 @@ def read_scene(data):
         raise TypeError("Expected a VanePlan JSON object.")
     if "design" in data:
         return from_tube(data)
-    if data.get("schema") != SCHEMA or set(data) - set(KINDS) - {"schema"}:
+    schema = data.get("schema")
+    if schema == SCHEMA:
+        allowed = set(KINDS) | {"schema"}
+    elif schema == SCHEMA_PROFILES:
+        allowed = set(KINDS) | {"baffles", "schema"}
+    else:
+        raise ValueError(
+            "Unknown format. Open a bench scene or a saved 0.2 tube layout."
+        )
+    if set(data) - allowed:
         raise ValueError(
             "Unknown format. Open a bench scene or a saved 0.2 tube layout."
         )
     if any(not isinstance(data.get(k, []), list) for k in KINDS):
         raise ValueError("Each component collection must be a list.")
+    if schema == SCHEMA_PROFILES and not isinstance(data.get("baffles", []), list):
+        raise ValueError("Each component collection must be a list.")
     try:
+        baffles = (
+            tuple(ProfileBaffle.from_dict(obj) for obj in data.get("baffles", []))
+            if schema == SCHEMA_PROFILES
+            else ()
+        )
         return Bench(
             **{
                 k: tuple(cls(**obj) for obj in data.get(k, []))
                 for k, cls in KINDS.items()
-            }
+            },
+            baffles=baffles,
         )
     except TypeError as e:
         raise ValueError(f"Invalid component. {e}") from e
@@ -941,6 +982,8 @@ def first_hit(plate, starts, ends):
     fast vectorized binary64 path and resolves numerically ambiguous rays with
     exact Fraction / high-precision Decimal arithmetic.
     """
+    if isinstance(plate, ProfileBaffle):
+        return profile_first_hit(plate, starts, ends)
     a, b = np.broadcast_arrays(
         np.atleast_2d(starts).astype(float), np.atleast_2d(ends).astype(float)
     )
@@ -1646,6 +1689,38 @@ def _margin_status(lower_bound, upper_bound, ellipse_ok):
     return "unresolved"
 
 
+def _component_distance_and_err(component, p, d_pos_vec, *, ellipse_max_iter):
+    """Return (dist_mm, err_mm, exact_ok) in local component coordinates."""
+    if isinstance(component, ProfileBaffle):
+        res = profile_distance_local(component.profile, p, pos_err_vec=d_pos_vec)
+        return res.distance_mm, res.error_bound_mm, np.ones(len(p), dtype=bool)
+    eps = np.finfo(float).eps
+    half_thick = component.thickness / 2.0
+    d_pos_xy = np.hypot(d_pos_vec[:, 0], d_pos_vec[:, 1])
+    d_pos_z = d_pos_vec[:, 2]
+    outer_gap, ok_out, err_out = _side_with_info(
+        p[:, :2], component.outline, component.outer, max_iter=ellipse_max_iter
+    )
+    ok_all = ok_out.copy()
+    err_gap = err_out + d_pos_xy
+    if component.opening != "solid":
+        hole_side, ok_hole, err_hole = _side_with_info(
+            p[:, :2], component.opening, component.hole, max_iter=ellipse_max_iter
+        )
+        ok_all = ok_all & ok_hole
+        hole_gap = -hole_side
+        use_hole = hole_gap > outer_gap
+        gap = np.where(use_hole, hole_gap, outer_gap)
+        err_gap = np.where(use_hole, err_hole + d_pos_xy, err_gap)
+    else:
+        gap = outer_gap
+    dz = np.maximum(np.abs(p[:, 2]) - half_thick, 0.0)
+    d_dz = d_pos_z + 4.0 * eps * (np.abs(p[:, 2]) + half_thick)
+    dist = np.hypot(np.maximum(gap, 0.0), dz)
+    d_dist = np.hypot(err_gap, d_dz) + 4.0 * eps * dist
+    return dist, d_dist, ok_all
+
+
 def _solve_margin_interval(
     beam,
     plate,
@@ -1673,7 +1748,6 @@ def _solve_margin_interval(
         + k * lam_mm / (math.pi * beam.waist)
     ) * (1.0 + 32.0 * eps)
 
-    half_thick = plate.thickness / 2.0
     s = np.array([length / 2.0])
     half = length / 2.0
     best_upper = math.inf
@@ -1693,31 +1767,10 @@ def _solve_margin_interval(
         max_active_points = max(max_active_points, len(s))
         p = start + s[:, None] * direction
         d_pos_vec = d_start + s[:, None] * d_dir + 4.0 * eps * (np.abs(start) + s[:, None] * np.abs(direction))
-        d_pos_xy = np.hypot(d_pos_vec[:, 0], d_pos_vec[:, 1])
-        d_pos_z = d_pos_vec[:, 2]
-
-        outer_gap, ok_out, err_out = _side_with_info(
-            p[:, :2], plate.outline, plate.outer, max_iter=ellipse_max_iter
+        dist, d_dist, ok_all = _component_distance_and_err(
+            plate, p, d_pos_vec, ellipse_max_iter=ellipse_max_iter
         )
-        ok_all = ok_out.copy()
-        err_gap = err_out + d_pos_xy
-        if plate.opening != "solid":
-            hole_side, ok_hole, err_hole = _side_with_info(
-                p[:, :2], plate.opening, plate.hole, max_iter=ellipse_max_iter
-            )
-            ok_all = ok_all & ok_hole
-            hole_gap = -hole_side
-            use_hole = hole_gap > outer_gap
-            gap = np.where(use_hole, hole_gap, outer_gap)
-            err_gap = np.where(use_hole, err_hole + d_pos_xy, err_gap)
-        else:
-            gap = outer_gap
-
         ellipse_ok = ellipse_ok and bool(np.all(ok_all))
-        dz = np.maximum(np.abs(p[:, 2]) - half_thick, 0.0)
-        d_dz = d_pos_z + 4.0 * eps * (np.abs(p[:, 2]) + half_thick)
-        dist = np.hypot(np.maximum(gap, 0.0), dz)
-        d_dist = np.hypot(err_gap, d_dz) + 4.0 * eps * dist
         # Unconverged ellipse fallback gives a finite lower bound, not an upper witness.
         env, d_env = _envelope_values_and_err(
             beam, s, include_alignment=include_alignment, include_reserve=include_reserve
@@ -1878,7 +1931,10 @@ def clearance_report(
         gauss_ok = bool(res["ellipse_ok"])
         gauss_stop = res["stop_reason"]
 
-    contact = _segment_plate_contact(beam, plate, ellipse_max_iter=ellipse_max_iter)
+    if isinstance(plate, ProfileBaffle):
+        contact = segment_profile_contact(plate, beam.start, beam.end)
+    else:
+        contact = _segment_plate_contact(beam, plate, ellipse_max_iter=ellipse_max_iter)
     axis_intersects = True if contact == "contact" else (False if contact == "separated" else None)
 
     ellipse_ok = bool(res["ellipse_ok"] and gauss_ok)
@@ -1906,7 +1962,10 @@ def clearance_report(
         stop_reason = gauss_stop
     converged = stop_reason in ("exact", "precision") and ellipse_ok
     gap_mm = None if res["upper"] is None else float(max(0.0, res["upper"] - res["lower"]))
-    geometry_bound = "exact_plate_distance" if ellipse_ok else "conservative_ellipse_fallback"
+    if isinstance(plate, ProfileBaffle):
+        geometry_bound = "exact_profile_distance"
+    else:
+        geometry_bound = "exact_plate_distance" if ellipse_ok else "conservative_ellipse_fallback"
 
     return ClearanceResult(
         lower_bound_mm=float(res["lower"]),
@@ -2011,7 +2070,7 @@ def analyse(scene, order=12, seed=17, draw=0):
     """Pairwise, one-sided transfer and conservative clearance after reserve."""
     if type(order) is not int or not 5 <= order <= 18:
         raise ValueError("Use 5 to 18 as the base-2 sample exponent.")
-    plates = active(scene.plates)
+    plates = active(scene.plates) + active(scene.baffles)
     checks = []
     for b, p in product(active(scene.beams), plates):
         cr = clearance_report(b, p)
@@ -2145,14 +2204,15 @@ def sweep(
     if plate.opening == "solid" and scales != [1.0]:
         raise ValueError("Use a single scale of 1 for a solid.")
     fixed = replace(scene, plates=scene.plates[:index] + scene.plates[index + 1 :])
+    fixed_obstacles = active(fixed.plates) + active(fixed.baffles)
     beams = active(scene.beams)
-    fixed_reports = [clearance_report(b, p) for b, p in product(beams, active(fixed.plates))]
+    fixed_reports = [clearance_report(b, p) for b, p in product(beams, fixed_obstacles)]
     fixed_margin = min((r.lower_bound_mm for r in fixed_reports), default=math.inf)
     # Reuse identical samples and all other shadows for every candidate.
     samples = []
     for src in active(scene.sources):
         a, b, w = illuminate(src, active(scene.receivers)[0], order, seed)
-        for p in active(fixed.plates):
+        for p in fixed_obstacles:
             w[np.isfinite(first_hit(p, a, b))] = 0
         samples.append((a, b, w))
     a, b, w = (np.concatenate(q) for q in zip(*samples))

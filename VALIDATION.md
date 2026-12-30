@@ -90,6 +90,26 @@ Two additional acceptance cases exposed problems in the proposed diagnostics. Us
 
 Keep a sampled witness, a bound and an exact contact predicate distinct. Test a fallback or cap with and without a decisive sign, including consistency between the report, sweep and UI.
 
+### V2b · Parametric axisymmetric baffles (`baffle_profile.py`)
+
+Observed on `feature/parametric-baffle-profiles` (Linux x86-64, Python 3.12.16, NumPy 2.6.0, SciPy 1.18.1; `test_baffle_profiles.py`, `profile_benchmark.py`).
+
+- **Analytical fixtures:**
+  - *Cylindrical equivalence:* `AxisymmetricProfile.cylinder(20, 4, 4)` matches `Plate(..., outline="ellipse", outer=(20, 20), hole=(4, 4), thickness=4)` on 1,024 random segments (`atol = rtol = 1e-12`), beam clearance bounds, and direct transfer power; on the Section 8 rays, `max |t_prof - t_plate| = 0.0` with zero classification mismatches.
+  - *Conical bore `[(-2, 2), (2, 4)]`, R = 20 mm:* At constant `ρ = 3 mm`, local `z = +3 → -3` hits `bore_0` at `t = 0.5` with outward normal `(-1, 0, +0.5) / sqrt(1.25)`; reversed `z = -3 → +3` hits `front_face` at `t = 1/6` with outward normal `(0, 0, -1)`.
+  - *Euclidean distance:* At local `(z, ρ) = (0, 2)` the exact meridional distance to `bore_0` is `1 / sqrt(1 + 0.5²) = 0.8944271909999159 mm` (observed `0.8944271909999156 mm`, `closest_zr = (-0.4, 2.8)`).
+  - *Corners, lands and roll invariance:* Double-bevel junctions report `NORMAL_EDGE` on exact station hits and `is_corner_tie=True` when equidistant to adjacent regions; strict interior starts report `REGION_INTERIOR` / `NORMAL_INTERIOR` at `t = 0.0`. Cardinal-normal bores are invariant under `roll` because intersections use `n × p` with exact integer `n`.
+- **Fixed-sample direct-transfer benchmark (`order=12`, `seed=17`, `Source("S", (-10, 6, 0), radius=2, power_mw=1)`, `Disk("R", (10, -2, 0), az=180, radius=2)`, baffle at origin, `+X` normal, `R_outer = 20 mm`, `z ∈ [-2, 2]` mm; bare = `7.35684584601 µW`):**
+
+| Profile | Transmitted | Ref (NumPy 2.3.5 / SciPy 1.17.0) | Power (µW) | Ref (µW) | Exact fallbacks | Median (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Straight cylinder `[(-2, 2), (2, 2)]` | 469 | 469 | 0.86297055998 | 0.86297055998 | 0/4096 | 5.94 |
+| Expanding cone `[(-2, 2), (2, 4)]` | 469 | 469 | 0.86297055998 | 0.86297055998 | 0/4096 | 5.70 |
+| Contracting cone `[(-2, 4), (2, 2)]` | 3240 | 3240 | 5.78521284300 | 5.785212843 | 0/4096 | 5.94 |
+| Double bevel `[(-2, 4), (-0.25, 2), (0.25, 2), (2, 4)]` | 1549 | 1549 | 2.78989026868 | 2.789890269 | 0/4096 | 10.55 |
+
+These are fixed-sample numerical reference values for cross-validation, not continuous integrals or experimentally validated optical power.
+
 ### V3 · Direct radiometry
 
 Use two facing disks, source power 1 mW, source centre (0,0,0), receiver (20,0,0) mm, normals +X and −X, no plates. For a directional Lambertian point the fraction is `R²/(d²+R²)`. For a circular source of radius r and receiver radius R the [coaxial disk factor](https://www.thermalradiation.net/sectionc/C-41.html) in a cancellation-resistant form is
