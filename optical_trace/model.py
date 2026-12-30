@@ -7,6 +7,7 @@ from math import hypot, isfinite, pi
 
 import numpy as np
 
+from baffle_profile import AxisymmetricProfile, ProfileBaffle
 from bench import Plate, first_hit
 
 MODEL = "vaneplan.optical-trace/1"
@@ -140,23 +141,44 @@ class Absorber:
     """Explicit adapter. Preserve the finite closed-segment semantics of bench.first_hit."""
 
     id: str
-    plate: Plate
+    plate: Plate | ProfileBaffle
 
     def __post_init__(self):
         p = self.plate
-        if type(p) is not Plate or not p.enabled:
-            raise ValueError("Supply an enabled bench.Plate")
-        # A legacy scene may contain mutable lists.
-        object.__setattr__(
-            self,
-            "plate",
-            replace(p, center=tuple(p.center), outer=tuple(p.outer), hole=tuple(p.hole)),
-        )
+        if type(p) is Plate:
+            if not p.enabled:
+                raise ValueError("Supply an enabled bench.Plate or baffle_profile.ProfileBaffle")
+            # A legacy scene may contain mutable lists.
+            object.__setattr__(
+                self,
+                "plate",
+                replace(p, center=tuple(p.center), outer=tuple(p.outer), hole=tuple(p.hole)),
+            )
+        elif type(p) is ProfileBaffle:
+            if not p.enabled:
+                raise ValueError("Supply an enabled bench.Plate or baffle_profile.ProfileBaffle")
+            object.__setattr__(
+                self,
+                "plate",
+                replace(
+                    p,
+                    center=tuple(p.center),
+                    profile=AxisymmetricProfile(p.profile.outer_radius, p.profile.stations),
+                ),
+            )
+        else:
+            raise ValueError("Supply an enabled bench.Plate or baffle_profile.ProfileBaffle")
 
     def distance_mm(self, origins, directions):
         p = self.plate
-        # A segment extending past the bounding sphere covers every possible contact.
-        reach = np.linalg.norm(origins - p.center, axis=1) + 2 * hypot(*p.outer, p.thickness / 2)
+        # A segment extending past the bounding sphere covers every possible contact,
+        # including profiles whose axial stations are not centered at z = 0.
+        if type(p) is ProfileBaffle:
+            prof = p.profile
+            bound_r = hypot(prof.outer_radius, max(abs(prof.z_min), abs(prof.z_max)))
+        else:
+            bound_r = hypot(*p.outer, p.thickness / 2)
+        reach = np.linalg.norm(origins - p.center, axis=1) + 2 * bound_r
         return first_hit(p, origins, origins + reach[:, None] * directions) * reach
 
 
