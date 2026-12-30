@@ -404,9 +404,9 @@ class ClearanceResult:
     alignment_upper_bound_mm: float | None
     gaussian_lower_bound_mm: float
     gaussian_upper_bound_mm: float | None
-    axis_distance_mm: float
-    s_mm: float
-    gaussian_s_mm: float
+    axis_distance_mm: float | None
+    s_mm: float | None
+    gaussian_s_mm: float | None
     gap_mm: float | None
     roundoff_bound_mm: float
     subdivision_bound_mm: float
@@ -758,8 +758,15 @@ def _slab_range(z0, dz, half, err_z0, err_dz, err_half, *, inflate):
         return 1.0, 0.0
     # Account for endpoint error at t=0 and t=1: |err(t)| <= err_z0 + t*err_dz.
     if abs(dz) <= err_dz:
-        # Potentially parallel to slab faces.
-        if abs(z0) <= h + err_z0 if inflate else abs(z0) + err_z0 + err_dz <= h:
+        # Potentially parallel to slab faces: check the entire reachable z interval.
+        z_lo = min(z0, z0 + dz)
+        z_hi = max(z0, z0 + dz)
+        pad = err_z0 + err_dz
+        if inflate:
+            if z_lo <= h + pad and z_hi >= -h - pad:
+                return 0.0, 1.0
+            return 1.0, 0.0
+        if z_lo >= -h + pad and z_hi <= h - pad:
             return 0.0, 1.0
         return 1.0, 0.0
     if inflate:
@@ -1099,8 +1106,12 @@ def _solve_margin_interval(
     return {
         "lower": lower_bound,
         "upper": upper_bound,
-        "s_mm": best_s,
-        "dist_mm": best_dist,
+        "s_mm": None if upper_bound is None else float(best_s),
+        "dist_mm": (
+            None
+            if upper_bound is None or not math.isfinite(best_dist)
+            else float(best_dist)
+        ),
         "roundoff_mm": float(max(floor_err, best_err)),
         "subdivision_mm": float(subdiv_err),
         "ellipse_ok": ellipse_ok,
@@ -1173,14 +1184,14 @@ def clearance_report(
         )
         gauss_lo = float(gauss["lower"])
         gauss_hi = gauss["upper"]
-        gauss_s = float(gauss["s_mm"])
+        gauss_s = gauss["s_mm"]
         gauss_ok = bool(gauss["ellipse_ok"])
         gauss_stop = gauss["stop_reason"]
     else:
         off_err = 4.0 * eps * beam.offset
         gauss_lo = float(align_lo + beam.offset - off_err)
         gauss_hi = None if align_hi is None else float(align_hi + beam.offset + off_err)
-        gauss_s = float(res["s_mm"])
+        gauss_s = res["s_mm"]
         gauss_ok = bool(res["ellipse_ok"])
         gauss_stop = res["stop_reason"]
 
@@ -1221,8 +1232,8 @@ def clearance_report(
         alignment_upper_bound_mm=align_hi,
         gaussian_lower_bound_mm=gauss_lo,
         gaussian_upper_bound_mm=gauss_hi,
-        axis_distance_mm=float(res["dist_mm"]),
-        s_mm=float(res["s_mm"]),
+        axis_distance_mm=res["dist_mm"],
+        s_mm=res["s_mm"],
         gaussian_s_mm=gauss_s,
         gap_mm=gap_mm,
         roundoff_bound_mm=float(res["roundoff_mm"]),

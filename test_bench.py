@@ -566,6 +566,27 @@ class EllipseAndClearanceDiagnostics(unittest.TestCase):
         self.assertIsNone(r_a4.axis_intersects)
         self.assertEqual(r_a4.status, "gaussian_violation")
 
+        # 7. Near-parallel slab crossing must never report definite separation.
+        for h in (2.0**-20, 2.0**-50):
+            a = (1.0 + h, -1.0, 0.0)
+            b = (1.0 - h / 4.0, 1.0, 0.0)
+            for s, e in ((a, b), (b, a)):
+                r_np = clearance_report(Beam("B", s, e), p)
+                if h == 2.0**-20:
+                    self.assertEqual(r_np.axis_contact, "contact")
+                    self.assertIs(r_np.axis_intersects, True)
+                    self.assertEqual(r_np.status, "axis_contact")
+                else:
+                    self.assertIn(r_np.axis_contact, ("contact", "unresolved"))
+                    self.assertNotEqual(r_np.axis_contact, "separated")
+                    self.assertIsNot(r_np.axis_intersects, False)
+        # Genuinely separated near-parallel segment outside the slab remains separated.
+        r_sep = clearance_report(
+            Beam("B", (1.0 + 1e-6, -1.0, 0.0), (1.0 + 1e-6 + 2.0**-54, 1.0, 0.0)), p
+        )
+        self.assertEqual(r_sep.axis_contact, "separated")
+        self.assertIs(r_sep.axis_intersects, False)
+
     def test_circle_box_solid_and_unresolved_diagnostics(self):
         b = Beam("Signal", (-30, 0, 0), (30, 0, 0), waist=0.65, reserve=0.15)
         # Circle exact check.
