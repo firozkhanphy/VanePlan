@@ -1,0 +1,103 @@
+"""Headless power transport for a single laser in air. No GUI or implicit scene conversion."""
+
+import hashlib
+import json
+import platform
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+import scipy
+
+import bench
+
+from .model import MODEL, Absorber, Detector, Face, Frame, Laser, Mirror, Scene, Settings
+from .result import Ledger
+from .transport import propagate
+
+
+def scene_from_snapshot(snapshot: dict) -> Scene:
+    """Reconstruct only this trace model. Never infer optical components from a bench file."""
+    if snapshot.get("model") != MODEL or set(snapshot) != {"model", "laser", "surfaces"}:
+        raise ValueError("Expected an optical trace scene with model " + MODEL)
+    laser = dict(snapshot["laser"])
+    laser["frame"] = Frame(**laser["frame"])
+    objects = []
+    for surface in snapshot["surfaces"]:
+        data = dict(surface)
+        kind = data.pop("kind")
+        if kind == "Absorber":
+            data["plate"] = bench.Plate(**data["plate"])
+            objects.append(Absorber(**data))
+        elif kind in ("Detector", "Mirror"):
+            data["frame"] = Frame(**data["frame"])
+            if kind == "Mirror":
+                for side in ("front", "back"):
+                    data[side] = Face(**data[side])
+                objects.append(Mirror(**data))
+            else:
+                objects.append(Detector(**data))
+        else:
+            raise ValueError(f"Unknown optical surface {kind}")
+    return Scene(Laser(**laser), tuple(objects))
+
+
+def _digest(obj):
+    serialized = json.dumps(obj, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode()).hexdigest()
+
+
+def _revision():
+    # Fingerprint the actual solver, including installed copies without a Git checkout.
+    files = [
+        Path(__file__).with_name(f)
+        for f in ("__init__.py", "model.py", "transport.py", "result.py")
+    ]
+    files.append(Path(bench.__file__))
+    return _digest({f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files})
+
+
+def trace(scene: Scene, settings: Settings = Settings()) -> dict:
+    """Return a JSON-ready optical trace. One physical cosine child per first diffuse split."""
+    if not isinstance(scene, Scene) or not isinstance(settings, Settings):
+        raise TypeError("Expected optical_trace.Scene and optical_trace.Settings")
+    snapshot = dict(
+        model=MODEL,
+        laser=asdict(scene.laser),
+        surfaces=[dict(kind=type(s).__name__, **asdict(s)) for s in scene.surfaces],
+    )
+    snapshot = json.loads(json.dumps(snapshot, allow_nan=False))
+    seeds = [
+        int(child.generate_state(1)[0])
+        for child in np.random.SeedSequence(settings.seed).spawn(settings.replicates)
+    ]
+    ledger = Ledger(scene, settings)
+    for i, seed in enumerate(seeds):
+        propagate(scene, settings, seed, lambda path: ledger.record(i, path))
+    return dict(
+        model=MODEL,
+        scene=snapshot,
+        scene_sha256=_digest(snapshot),
+        settings=asdict(settings),
+        samples_per_replicate=2**settings.order,
+        scramble_seeds=seeds,
+        engine_sha256=_revision(),
+        software=dict(
+            python=platform.python_version(),
+            numpy=np.__version__,
+            scipy=scipy.__version__,
+            platform=platform.system(),
+        ),
+        medium="air (n=1)",
+        polarization="linear launch reference only, polarization-independent faces",
+        launch_radius_mm=(scene.laser.radius_mm(0) if settings.launch == "gaussian" else 0),
+        propagation=(
+            "paraxial TEM00 Gaussian waist and slope samples"
+            if settings.launch == "gaussian"
+            else "collimated axial point"
+        ),
+        estimator="scrambled Sobol, physical branches only, one cosine-weighted scatter generation",
+        uncertainty="Standard error of replicate powers. Null for zero observations or one replicate. "
+        "Zero sampled power does not establish extinction.",
+        **ledger.result(),
+    )

@@ -20,9 +20,13 @@ desktop = ["PySide6-Essentials>=6.8,<7"]
 vaneplan = "vaneplan:main"
 vaneplan-beam = "beamtube:main"
 vaneplan-bench = "bench:main"
+vaneplan-trace = "optical_trace.__main__:main"
 
 [project.gui-scripts]
 vaneplan-desktop = "bench_desktop:main"
+
+[tool.setuptools.packages.find]
+include = ["optical_trace"]
 
 [project.urls]
 Repository = "https://github.com/firozkhanphy/VanePlan"

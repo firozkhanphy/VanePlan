@@ -8,6 +8,17 @@ Created by **Firoz Khan** with development assistance from OpenAI Codex. Version
 
 ![Native VanePlan desktop workspace comparing area-matched openings and baffle tilts](bench.png)
 
+## Trace from laser to detector
+
+The [headless optical example](docs/optical-trace.md) on the development branch follows an actual 1 W Gaussian launch through a finite mirror to science and stray-light detectors. Compare the powers and pixel maps before and after adding an absorbing stop. From a fresh checkout with Python 3.10 or later, run
+
+```sh
+python -m pip install .
+python -m optical_trace --output comparison.json
+```
+
+The example is synthetic. The installed command is `vaneplan-trace`. The existing desktop and its saved scenes retain the separate prescribed diffuse transfer and beam clearance workflows.
+
 ## Start with the optical bench
 
 **Windows** — Extract the desktop ZIP and run **Start-VanePlan.cmd**. Install 64-bit Python 3.12 first if needed. The first run downloads Qt and numerical dependencies into a local virtual environment. The editor then runs locally. This is a Python desktop application.
