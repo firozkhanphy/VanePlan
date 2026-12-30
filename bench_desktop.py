@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -52,6 +53,7 @@ from bench import (
     sweep,
     write_csv,
 )
+from bench_explorer import Explorer, SHAPES, power_text
 from bench_view import View
 
 GROUPS = {
@@ -177,7 +179,7 @@ def parse_vector(text):
 
 
 def power(mw):
-    return f"{mw * 1e6:.5g} nW"
+    return power_text(mw) if mw else "0 nW"
 
 
 CLEARANCE_LABELS = {
@@ -282,7 +284,9 @@ class Window(QMainWindow):
         self.order.setCurrentIndex(1)
         self.order.setToolTip("Samples per source and receiver pair")
         base = QWidget()
-        self.setCentralWidget(base)
+        self.workspace = QStackedWidget()
+        self.setCentralWidget(self.workspace)
+        self.workspace.addWidget(base)
         layout = QVBoxLayout(base)
         layout.setContentsMargins(15, 10, 15, 4)
         title = label("VanePlan", "title")
@@ -391,7 +395,7 @@ class Window(QMainWindow):
         self.tabs.addTab(self.pairs, "Light transfer")
         self.tabs.addTab(self.checks, "Beam clearance")
         panel = QWidget()
-        factory = QVBoxLayout(panel)
+        self.sweep_panel = factory = QVBoxLayout(panel)
         factory.setContentsMargins(0, 5, 0, 0)
         self.axis = combo(["Azimuth", "Elevation", "Roll"])
         self.scales = QLineEdit("0.95  1  1.05")
@@ -405,6 +409,7 @@ class Window(QMainWindow):
         self.angles.setMaximumWidth(105)
         self.angles.setToolTip("Start, stop and positive step in degrees")
         self.apply = button("Apply row", self.apply_row)
+        self.explore = button("Explore", self.open_explorer)
         factory.addLayout(
             row(
                 self.axis,
@@ -414,6 +419,7 @@ class Window(QMainWindow):
                 self.scales,
                 self.compare,
                 button("Sweep", self.scan, True),
+                self.explore,
                 self.apply,
                 button("CSV", self.csv),
             )
@@ -430,6 +436,12 @@ class Window(QMainWindow):
             ]
         )
         factory.addWidget(self.sweep_table)
+        self.explorer = Explorer(self.sweep_table)
+        self.workspace.addWidget(self.explorer)
+        self.explorer.back.connect(self.close_explorer)
+        self.explorer.applyRequested.connect(self.apply_row)
+        self.explorer.exportRequested.connect(self.csv)
+        self.explorer.canApply.connect(self.apply.setEnabled)
         self.tabs.addTab(panel, "Baffle sweep")
         self.tabs.setMinimumHeight(156)
         content.addWidget(self.tabs, 1)
@@ -491,10 +503,23 @@ class Window(QMainWindow):
             )
         )
 
+    def open_explorer(self):
+        if self.rows:
+            self.explorer.list_panel.addWidget(self.sweep_table)
+            self.workspace.setCurrentWidget(self.explorer)
+            self.sweep_table.setFocus()
+
+    def close_explorer(self):
+        if self.workspace.currentWidget() == self.explorer:
+            self.explorer.leave()
+            self.sweep_panel.addWidget(self.sweep_table)
+            self.workspace.setCurrentIndex(0)
+
     def invalidate(self):
+        self.close_explorer()
         self.rows = []
-        self.sweep_table.setRowCount(0)
-        self.apply.setEnabled(False)
+        self.explorer.clear()
+        self.explore.setEnabled(False)
 
     def refresh(self, key=None, i=None):
         self.tree.clear()
@@ -787,6 +812,7 @@ class Window(QMainWindow):
                 if self.scene.plates[i].opening == "solid"
                 else parse_vector(self.scales.text())
             )
+            seed = 17  # Match the committed analysis for the power comparison.
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
                 self.rows = sweep(
@@ -795,6 +821,7 @@ class Window(QMainWindow):
                     angles,
                     scales,
                     self.samples(),
+                    seed=seed,
                     axis=axis,
                     compare=self.compare.isChecked(),
                 )
@@ -804,10 +831,10 @@ class Window(QMainWindow):
                 self.sweep_table,
                 [
                     (
-                        r["shape"].capitalize(),
+                        SHAPES[r["shape"]],
                         f"{r['degrees']:g}",
                         f"{r['scale']:g}",
-                        f"{r['half_u_mm']:.3f} × {r['half_v_mm']:.3f}",
+                        "—" if r["shape"] == "solid" else f"{r['half_u_mm']:.3f} × {r['half_v_mm']:.3f}",
                         f"{r['margin_mm']:+.5f}",
                         power(r["remaining_mw"]) if r["remaining_mw"] else "No hits",
                         CLEARANCE_LABELS.get(r.get("clearance_status"), "Clear" if r["clear"] else "Unresolved"),
@@ -815,17 +842,18 @@ class Window(QMainWindow):
                     for r in self.rows
                 ],
             )
-            self.sweep_table.selectRow(0)
-            self.apply.setEnabled(True)
+            self.explorer.load(self.scene, i, self.results, self.rows, self.samples(), seed)
+            self.explore.setEnabled(bool(self.rows))
+            self.open_explorer()
             self.statusBar().showMessage(
-                f"{len(self.rows)} valid shapes. Clear layouts first, then lowest received power. Verify finalists at higher sampling."
+                "Frontier compares clear designs with positive sampled power. Known incomplete refinements are excluded."
             )
         except (ValueError, OverflowError) as e:
             self.warn(e)
 
     def apply_row(self):
-        j = self.sweep_table.currentRow()
-        if not self.rows or j < 0:
+        j = self.explorer.selected_candidate()
+        if not self.rows or j < 0 or self.explorer.plot.selected != j:
             return
         r = self.rows[j]
         if not r["clear"]:

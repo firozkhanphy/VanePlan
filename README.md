@@ -20,7 +20,7 @@ vaneplan-desktop
 ```
 
 1. Select **Aperture 1**. Open **Baffle sweep**, tick **Match area** and choose **Sweep**. The initial grid tests 171 combinations of angle, shape and size.
-2. Select a clear row, then choose **Apply row**. Check **Beam clearance** for both legs and **Light transfer** for receiver power. Increase **Samples** before comparing weak signals.
+2. In the [interactive baffle explorer](docs/baffle-explorer.md) on the source branch, select a point or row, inspect **Preview in 3D** and choose **Apply design** for a clear candidate. The v0.3.0 download uses **Apply row**. Check **Beam clearance** for both legs and **Light transfer** for receiver power. Increase **Samples** before comparing weak signals.
 3. Choose **New** to build a different layout. Add components in any orientation, or import a saved 0.2 tube layout to start with its nominal annular plates.
 4. Run `python bench_study.py results` to generate the [eight worked examples](BENCH.md) and comparison tables from source.
 
