@@ -4,9 +4,27 @@ import importlib.util
 import json
 import os
 import unittest
+from time import monotonic
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+
+def wait_for(predicate, timeout=60):
+    """Pump the real event loop, including QProcess signals, with a bounded wait."""
+    from PySide6.QtTest import QTest
+
+    deadline = monotonic() + timeout
+    while not predicate():
+        if monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for the desktop")
+        QTest.qWait(10)
+
+
+def idle(window):
+    wait_for(lambda: not window.jobs.busy)
+    if window.retry_job:
+        raise AssertionError(window.activity.message.text())
 
 
 @unittest.skipUnless(
@@ -38,6 +56,7 @@ class Desktop(unittest.TestCase):
         w = self.w
         original = w.scene.json()
         w.scan()
+        idle(w)
         self.assertEqual(len(w.rows), 57)
         w.apply_row()
         self.assertFalse(w.rows)
@@ -53,6 +72,7 @@ class Desktop(unittest.TestCase):
         w.angles.setText("-10 10 5")
         w.compare.setChecked(True)
         w.scan()
+        idle(w)
         self.assertEqual(len(w.rows), 45)
         j = next(
             i for i, row in enumerate(w.rows) if row["clear"] and row["shape"] == "box"
@@ -70,6 +90,7 @@ class Desktop(unittest.TestCase):
         w.commit(d.new, "plates", 0)
         self.assertEqual(w.scene.plates[0].az, 32)
         w.enable()
+        idle(w)
         self.assertFalse(w.results["checks"])
         self.assertEqual(w.results["pairs"][0]["transmission"], 1)
         w.select("beams", 1)
@@ -85,6 +106,7 @@ class Desktop(unittest.TestCase):
             report = Path(tmp) / "report.json"
             csv = Path(tmp) / "sweep.csv"
             w.scan()
+            idle(w)
             with patch.object(
                 self.ui.QFileDialog,
                 "getSaveFileName",

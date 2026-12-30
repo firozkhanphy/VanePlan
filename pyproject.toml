@@ -28,4 +28,4 @@ vaneplan-desktop = "bench_desktop:main"
 Repository = "https://github.com/firozkhanphy/VanePlan"
 
 [tool.setuptools]
-py-modules = ["vaneplan", "beamtube", "bench", "bench_desktop", "bench_explorer", "bench_view"]
+py-modules = ["vaneplan", "beamtube", "bench", "bench_desktop", "bench_explorer", "bench_jobs", "bench_worker", "bench_view"]

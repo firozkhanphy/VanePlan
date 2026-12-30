@@ -10,6 +10,25 @@ On the current source branch, install the desktop extra and run `python -m unitt
 
 Use the [synthetic example](docs/baffle-explorer.md) to check selection from both plot and table, the linear and logarithmic scales, the separate no-hit band and the matched current marker. A filter must preserve the identity of each visible row and CSV must retain the full sweep. Preview multiple rows, cancel, apply a clear row and undo. Check that the original scene survives preview and undo, no previous scatter paths appear in the preview and an edit invalidates cached candidates. Check a lower-bound-only engine and one supplying explicit violations and unresolved diagnostics. The highlighted frontier describes the observed grid at one sampling setting.
 
+## Background desktop calculations
+
+With the desktop extra installed, set `QT_QPA_PLATFORM=offscreen` and run `python -m unittest -v test_bench_jobs test_explorer test_desktop`. The process tests compare analysis (including display rays), a sweep and an exported report with direct engine calls at the same sample order and seed 17. They exercise replacement of a running job, rapid edits, cancellation, recovery after exceptions or worker exit, close during startup and close during a sweep. A changed scene must immediately clear incompatible overlays. Only its matching result may refill them.
+
+The desktop uses one Qt-managed process per window. NumPy can release the GIL, but Python control loops and entire solver calls have no cooperative cancellation point. A separate process permits stopping the calculation without interrupting a thread sharing GUI state. It costs an interpreter and scientific imports at startup and again after terminating an active calculation. Requests contain scene JSON and sampling/grid settings. Results contain the ordinary summaries, candidate rows or small ray overlays. Sample arrays stay in the worker. Qt applies a complete reply after matching its request number and inputs.
+
+Run `python bench_responsiveness.py` from source for a local observation. It uses the 171-candidate [demonstration](docs/baffle-explorer.md#try-the-demonstration-bench) with seed 17, a 20 ms Qt timer and camera rotation every fifth tick. Timings include input capture, dispatch, solver work, transfer and population of the table, up to return to the event loop. They exclude the next paint. The cancel probe changes scale 0.95 to 0.96, waits 300 ms on the event loop and times the cancel click through worker exit.
+
+One Linux offscreen run with the explorer and the clearance changes on main at `a90efbf` used Python 3.12.14, NumPy 2.3.5, SciPy 1.17.0, PySide6 6.12.1 and one thread each for OpenBLAS and OpenMP.
+
+| Calculation | Wall time | Timer ticks | Longest interval |
+| --- | ---: | ---: | ---: |
+| Initial analysis, 4,096 samples per pair, cold worker | 1.976 s | 94 | 71.9 ms |
+| Sweep, 4,096 per pair | 4.027 s | 176 | 102.3 ms |
+| Analysis, 65,536 per pair | 0.263 s | 13 | 22.1 ms |
+| Sweep, 65,536 per pair | 7.949 s | 381 | 66.0 ms |
+
+Cancellation reached process exit in 11 ms. These are individual event-loop observations on a synthetic scene. Hardware, operating system, painting costs and workload will affect timing. No speedup or frame-rate guarantee follows from these observations.
+
 ## Reproduce the baseline
 
 Use a fresh checkout of [f3abb65a91b88befe9c07cda50f574f3d117b2fb](https://github.com/firozkhanphy/VanePlan/tree/f3abb65a91b88befe9c07cda50f574f3d117b2fb) and an isolated Python environment. Run from the repository root. Choose a new output directory each time. The study writes named files and can overwrite an old run. Use Node.js 18+ for the offline parity check.

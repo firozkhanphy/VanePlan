@@ -5,11 +5,23 @@ Use the [desktop application from source](../README.md#start-with-the-optical-be
 ## Try the demonstration bench
 
 1. Choose **Example**, select **Aperture 1** and open **Baffle sweep**. Use **4,096** samples per pair.
-2. Keep azimuth from −45° to +45° in 5° steps and scales 0.95, 1 and 1.05. Tick **Match area**, then choose **Sweep**. This compares 171 candidates. The sweep runs synchronously. Once it finishes, inspection and filtering reuse its results.
+2. Keep azimuth from −45° to +45° in 5° steps and scales 0.95, 1 and 1.05. Tick **Match area**, then choose **Sweep**. This compares 171 candidates in the background. Once it finishes, the explorer opens and inspection and filtering reuse its results.
 3. Click a symbol or select a table row. Use the arrow keys in the table for adjacent rows. Hover to inspect coordinates. Repeat clicks in a cluster to cycle through nearby points.
 4. Find the rectangle at −30°, scale 1.05. The example below uses the v0.3.0 engine with seed 17. It estimates 13.422 nW compared with 105.14 nW for the current design, with a clearance lower bound of +0.98451 mm. Identify designs by geometry, angle and scale. Row numbers and clearance results may change between solver versions.
 
 ![Synthetic demonstration sweep with a rectangular candidate selected in both plot and table](design-space.png)
+
+## Work during a calculation
+
+The bench analyses the committed scene when it opens and after edits or a change to **Samples**. You can start **Sweep** immediately. If analysis is still running, the sweep waits for the matching comparison. Starting the same sweep again reuses the pending or completed calculation.
+
+Orbit, pan, zoom or switch tabs while the solver runs. The top strip shows the calculation phase, workload and elapsed wall time. The moving indicator signals activity. The solver supplies no completion percentage. During a sweep the metrics and rays still describe the committed bench. Editing the scene or changing sampling clears those results until the new analysis completes.
+
+![A 65,536-sample sweep in progress on the synthetic bench](sweep-running.png)
+
+- **Cancel** discards the active calculation and any queued sweep. No partial rows are shown. A completed bench analysis remains available when you cancel just the sweep. [See the cancelled state](sweep-cancelled.png).
+- **Retry** starts a fresh attempt. After an input error, correct the scene or sweep settings first. Changing the selected component or the sweep settings discards the corresponding sweep. Run **Sweep** again for the new inputs.
+- **Save as** saves the committed geometry even while calculations are running. **Export** needs a completed analysis and writes its numerical report without recalculating. Closing the window stops the worker after the usual unsaved-changes check.
 
 ## Decide which candidates to check
 
