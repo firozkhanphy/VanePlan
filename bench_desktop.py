@@ -180,6 +180,17 @@ def power(mw):
     return f"{mw * 1e6:.5g} nW"
 
 
+CLEARANCE_LABELS = {
+    "clear": "Clear",
+    "reserve_exceeded": "Reserve exceeded",
+    "reserve_exceeded_alignment_unresolved": "Reserve (align. unres.)",
+    "alignment_violation": "Alignment violation",
+    "gaussian_violation": "Gaussian violation",
+    "axis_contact": "Axis contact",
+    "unresolved": "Unresolved",
+}
+
+
 class Editor(QDialog):
     def __init__(self, parent, scene, key, i, obj):
         super().__init__(parent)
@@ -542,11 +553,17 @@ class Window(QMainWindow):
         elif pairs:
             self.metrics[0].setText("See pairs")
         gap = r["min_margin_mm"]
+        overall_status = r.get("clearance_status")
         if gap is not None:
             self.metrics[3].setText(f"{gap:+.4f} mm")
-            self.metrics[3].setStyleSheet(
-                "color:" + ("#08776e" if gap >= 0 else "#b13b2b")
+            color = (
+                "#08776e"
+                if overall_status == "clear"
+                else "#9a6700"
+                if overall_status == "unresolved"
+                else "#b13b2b"
             )
+            self.metrics[3].setStyleSheet("color:" + color)
         fill(
             self.pairs,
             [
@@ -567,13 +584,17 @@ class Window(QMainWindow):
                     x["beam"],
                     x["plate"],
                     f"{x['margin_mm']:+.5f} mm",
-                    "Clear" if x["margin_mm"] >= 0 else "Review",
+                    CLEARANCE_LABELS.get(x.get("status"), "Unresolved"),
                 )
                 for x in r["checks"]
             ],
         )
         self.statusBar().showMessage(
-            ("Review beam clearance.   " if gap is not None and gap < 0 else "")
+            (
+                f"Clearance status: {CLEARANCE_LABELS.get(overall_status, overall_status)}.   "
+                if overall_status not in (None, "clear")
+                else ""
+            )
             + (
                 "Direct diffuse transfer only. Zero sampled hits do not establish zero light."
                 if pairs
@@ -789,7 +810,7 @@ class Window(QMainWindow):
                         f"{r['half_u_mm']:.3f} × {r['half_v_mm']:.3f}",
                         f"{r['margin_mm']:+.5f}",
                         power(r["remaining_mw"]) if r["remaining_mw"] else "No hits",
-                        "Clear" if r["clear"] else "Review",
+                        CLEARANCE_LABELS.get(r.get("clearance_status"), "Clear" if r["clear"] else "Unresolved"),
                     )
                     for r in self.rows
                 ],
@@ -809,7 +830,7 @@ class Window(QMainWindow):
         r = self.rows[j]
         if not r["clear"]:
             return self.warn(
-                "Insufficient clearance bound. Inspect this case manually."
+                f"Clearance status is {CLEARANCE_LABELS.get(r.get('clearance_status'), 'Unresolved')}. Inspect this case manually."
             )
         k, i = self.selection()
         p = self.scene.plates[i]
