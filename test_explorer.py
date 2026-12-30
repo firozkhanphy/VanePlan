@@ -13,6 +13,7 @@ if HAS_QT:
 
     import bench_desktop as ui
     import bench_explorer as ex
+    from test_desktop import idle
 
 
 def candidate(margin, power, shape="ellipse", **diagnostics):
@@ -130,21 +131,24 @@ class ExplorerDesktop(unittest.TestCase):
         self.app.processEvents()
 
     def load(self, rows):
-        with patch.object(ui, "sweep", return_value=rows):
-            self.w.scan()
+        # Synthetic solver rows exercise presentation without starting a calculation.
+        self.w.jobs.cancel()
+        self.w.invalidate()
+        self.w.activity.finish()
+        grid = ui.Grid(0, (10,), (1,), "az", True)
+        self.w.sweep_job = ui.Job(self.w.scene.json(), self.w.samples(), grid=grid)
+        self.w.show_sweep(self.w.sweep_job, rows)
         self.app.processEvents()
 
     def test_plot_table_and_filter_keep_source_index(self):
         w, e = self.w, self.e
         w.scan()
+        idle(w)
         self.app.processEvents()
         self.assertEqual(len(w.rows), 6)
         self.assertEqual(e.plot.selected, 0)
         self.assertIsNotNone(e.plot.current)
-        with (
-            patch.object(ui, "sweep", side_effect=AssertionError),
-            patch.object(ui, "analyse", side_effect=AssertionError),
-        ):
+        with patch.object(w.jobs, "submit", side_effect=AssertionError):
             w.sweep_table.selectRow(1)
             self.assertEqual(e.plot.selected, 1)
             j = next(
@@ -323,14 +327,12 @@ class ExplorerDesktop(unittest.TestCase):
     def test_preview_cancel_apply_and_undo(self):
         w, e = self.w, self.e
         before = w.scene.json()
-        result = w.results
         w.scan()
+        idle(w)
+        result = w.results
         index = next(i for i, row in enumerate(w.rows) if row["shape"] == "box" and row["clear"])
         w.sweep_table.selectRow(index)
-        with (
-            patch.object(ui, "sweep", side_effect=AssertionError),
-            patch.object(ui, "analyse", side_effect=AssertionError),
-        ):
+        with patch.object(w.jobs, "submit", side_effect=AssertionError):
             e.preview.click()
             self.app.processEvents()
             self.assertIsNone(e.view.result)
