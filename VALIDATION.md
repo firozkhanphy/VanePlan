@@ -1,0 +1,126 @@
+# Scientific verification and validation
+
+This document separates **observed v0.3.0 behavior** from **proposed acceptance tests**. All numerical cases below are synthetic. Passing them demonstrates agreement with a stated model over tested inputs. Physical validation also requires independent measurements or justified external comparisons with traceable uncertainties.
+
+## Reproduce the baseline
+
+Use a fresh checkout of [f3abb65a91b88befe9c07cda50f574f3d117b2fb](https://github.com/firozkhanphy/VanePlan/tree/f3abb65a91b88befe9c07cda50f574f3d117b2fb) and an isolated Python environment. Run from the repository root. Choose a new output directory each time. The study writes named files and can overwrite an old run. Use Node.js 18+ for the offline parity check.
+
+```sh
+python -m pip install .
+python -m unittest -v
+python vaneplan.py --demo
+python vaneplan.py --csv rays.csv --max-vanes 2
+python beamtube.py --demo
+python beamtube.py --template > design.json
+python beamtube.py --case design.json
+python bench_study.py study
+python bench.py study/02-start.json --sweep "Aperture 1" --scales 0.95 1 1.05 --compare-openings --order 16 --csv rerun.csv --save editable.json > report.json
+```
+
+For the GUI, install `python -m pip install ".[desktop]"`, set `QT_QPA_PLATFORM=offscreen` in the process environment and run `python bench_desktop.py --smoke-test` and the test suite. On Windows also exercise `Start-VanePlan.cmd --smoke-test` and the installed `vaneplan-bench --order 10`. For the figure, install the plot extra and run `benchmark.py` with a disposable working directory so the tracked PNG stays intact.
+
+**Evidence from this assessment.** Source text was retrieved at the pinned commit and checked against the Git blob IDs. Linux, CPython 3.12.16, NumPy 2.3.5, SciPy 1.17.0, Node 24.24.0, OpenBLAS and OMP thread counts set to 1. The analysis commands above ran using available dependencies. A local package installation and Windows launch were not part of this rerun.
+
+- 44 tests discovered, 40 passed, four desktop tests skipped because PySide6 was absent. The Node parity check ran. [CI at this commit](https://github.com/firozkhanphy/VanePlan/actions/runs/52532269899) independently ran all 44 on Windows. The three Linux jobs each skipped the four Qt tests.
+- The tube template replay matched the demo. Eight scenes, 171 sweep rows and 21 comparison rows were generated. The CLI sweep CSV matched the study CSV byte for byte and saving 02 round-tripped the scene. The standalone plot script produced an 1800 × 750 PNG outside the source tree. No visual or bytewise baseline comparison of that figure was performed.
+- The [independent assessment](AUDIT_ASSESSMENT.md) includes an executable distance check, fixed candidate definitions, migration and grazing counterexamples, and the DXF parser check. Preserve these as reproduction evidence even when expected behavior changes.
+
+## Reference cases and regression gates
+
+Unless explicitly labelled observed, criteria below are **proposed** for the listed fixtures. They are numerical test tolerances, never general hardware specifications. For deterministic comparisons use `abs(error) ≤ atol + rtol × abs(reference)`. Name the unit of atol. Compare signs, status, ordering, units and topology separately. Near zero, use an absolute budget and a three-way decision. A new reference needs an independent derivation, convergence evidence or identified source, plus an explanation of what changed.
+
+### V1 · Weighted interception and tube geometry
+
+| Test | Reference and proposed check |
+| --- | --- |
+| Weighted paths | `rays.csv` gives residuals 1, 0.3 and 0.1 for 0–2 stops. Best pair indices [1,2], zero-based. Require exact chosen indices and absolute error ≤ 1e−12 on fractions. Repeat after converting `paths.csv` at 20, 60, 100, 140 mm. Use an independent reflection trace for the cylinder. |
+| Independent samples | Observed 4,096 design rays, seed 13, three stops at 30, 70, 140 mm gave zero residual. The same layout on 32,768 rays, seed 91, gave 0.0012648719733. Replay to 1e−10 absolute with the same generator. A zero design value cannot establish extinction. |
+| Tube visibility | For defaults the bounded lengths for 0–4 vanes are 320, 237.361408911, 154.734873284, 72.159873284 and 0 mm. Four positions are 64, 128, 192, 256 mm. Require the exact grid positions, 2,673 feasible subsets across counts and ≤ 1e−6 mm error. A thin radius-5 stop at z = 160 mm between equal radius-5 ports gives 160 mm nominal shared length with default radius and length. |
+| Geometry and tolerances | Independently project each bore face onto both end disks. Test reversal, keep-outs and spacing at their boundaries, eccentric perturbations, and containment by the relaxed visibility geometry. For each fixed tube layout check worst-endpoint beam clearance before resizing. A zero-length shared interval cannot serve as a power test. |
+| Gaussian checks | Convert λ to the same units as w₀. `zR = πw₀²/λ`, `w(zR) = √2 w₀` from a waist. For w₀ = 1.15 mm and λ = 1064 nm, zR = 3904.846131929 mm. Centred loss at a = 4w is exp(−32) = 1.26641655e−14 **fraction**. Displaced w = 2, a = 4.2, shift = 0.8 mm gives 829.882810307 ppm. Compare survival function to independent radial quadrature as in [test_beamtube.py](test_beamtube.py), rtol 1e−9. |
+| Browser parity | Compare defaults, displaced pivot, empty and fixed layouts, keep-outs and an exact machining tick with neighboring representable inputs in Python and JS. Require identical decisions and grid indices. Current case A6 exhibits a shared shortcoming. Add physical invariants alongside engine parity. |
+
+### V2 · Intersections, continuous clearance and migration
+
+1. Verify `RᵀR = I` and `det R = 1` to 1e−12 for representative poses including poles. Check forward and inverse maps, rigid motion invariance and hit existence under reversal. First-contact fractions need not sum to one through a thick object. Include start-in-material, parallel, zero-thickness, rim, side wall, outer miss, coincident surfaces, tiny holes, translated coordinates and unsupported scales. A4 must give a hit or an explicit unresolved diagnostic within the documented input policy. A silent clear ray fails.
+2. Use circular, rectangular and eccentric ellipse references. For arbitrary interior and exterior points minimize squared distance to `(a cos θ,b sin θ)` over all relevant extrema, independently of the production routine. Include axes, origin, circle limit, high aspect ratio, roll, corners, endpoint-only minima and finite thickness. Test both major-axis orders. For the 10 × 5 mm cases in A1 require absolute point-distance error ≤ 1e−9 mm for a claimed exact routine.
+3. Reproduce the historical grid, then run [the full-leg reference](AUDIT_ASSESSMENT.md#reproduce-the-independent-comparison). Historical counts are 33/17/43 clear for ellipse/circle/box. For the improved distance solver target 51/17/43 on this fixture. Check candidate identities, both legs and all signs. With a claimed 0.002 mm refinement allowance and tight shape distances, the lower result must be no more than 0.002 mm below the reference and must not exceed it beyond the reference budget (1e−7 mm plus declared roundoff). Include the cap case A2. A resource limit that prevents precision must be reported.
+4. Keep −35°, scale 1, thickness 2 mm, reserve 0.15 mm, semi-axes 10 and 5 mm fixed. Case 05 gives −0.19547818 mm in v0.3.0 and +0.60077639 mm for the reference return. Preserve the historic clear/review labels in old reports. Only compare power at identical geometry, sources, order and seed. A clearance-only change should leave fixed-geometry power unchanged within reduction roundoff. Rerank separately.
+5. For tube import test an empty layout, failed tolerance case A3, pivot on either side and inside the tube, and unsupported constraints. Check that the original file survives, that axis and units are explicit, and that every dropped or unevaluated constraint is reported. Round-trip a disabled item and a translated return. Never upgrade nominal clearance to a tolerance-qualified result.
+
+### Diagnostic contract checks
+
+**Separate branch observation.** [PR 3 at 02ec00a](https://github.com/firozkhanphy/VanePlan/tree/02ec00ae8b55a8ce0022f2f26549ce7438a98ece) was available during this assessment. In a separate snapshot, the source suite discovered 50 tests, passed 46 and skipped four Qt tests. A sweep with the original 171 geometries at order 12 matched all independent reference signs by shape, angle and scale. The maximum absolute margin difference was 0.0019861 mm. At −35° / 1 the reported return interval [0.598791, 0.600776] mm, rounded here, contained the independent value at full precision. The comparison concerns clearance only. These observations are neither release results nor a full review of that PR.
+
+Two additional acceptance cases exposed problems in the proposed diagnostics. Use all unspecified defaults and call `clearance_report(beam, plate)` in that snapshot.
+
+| Fixture in mm | Independent expectation | Observation and proposed requirement |
+| --- | --- | --- |
+| Solid box at (0,0,0), half sizes (2,2), thickness 2. Beam from (−0.5,5,6) to (+0.5,5,6). | The whole leg is inside the axial slab. Transverse distance to the outer corner is hypot(3,4) = 5. The minimum margin is 5 − E(1) ≈ +2.221739 mm. | The corner flag is present but `upper_bound_mm` is +1.221739 mm, below the true minimum. The reported gap omits about 1 mm of shape error. Clearance itself is positive. Use a valid Euclidean witness or omit the upper bound and total gap when unavailable. |
+| Same plate with zero thickness. Beam from (−1,0,0) to (2,0,0). | The axis crosses the centre at segment fraction 1/3, as confirmed by `first_hit`. | `axis_intersects` is false because the best sampled station has a distance of 0.00048828125 mm. Compute a separate segment contact query, or explicitly return an unknown state when only sampled evidence exists. |
+
+Keep a sampled witness, a bound and an exact contact predicate distinct. Test a fallback or cap with and without a decisive sign, including consistency between the report, sweep and UI.
+
+### V3 · Direct radiometry
+
+Use two facing disks, source power 1 mW, source centre (0,0,0), receiver (20,0,0) mm, normals +X and −X, no plates. For a directional Lambertian point the fraction is `R²/(d²+R²)`. For a circular source of radius r and receiver radius R the [coaxial disk factor](https://www.thermalradiation.net/sectionc/C-41.html) in a cancellation-resistant form is
+
+```math
+F=\frac{2R^2}{D+\sqrt{D^2-4r^2R^2}},\qquad D=d^2+r^2+R^2.
+```
+
+The point limit agrees. Unequal disks should satisfy `A₁F₁₂ = A₂F₂₁`. With an ideal thin concentric stop at the halfway plane, a point sees effective radius `min(R,2a)` if the stop covers the receiver projection.
+
+| Fixture, R = 4 mm | Reference fraction | Observed order 16 mean ± SE, seeds 0–15 |
+| --- | ---: | ---: |
+| r = 3 mm | 0.0376771202082 | 0.0376771352373 ± 1.27e−8 |
+| Point, source azimuth +30° | 0.0333086693763 | 0.0333086689931 ± 3.96e−10 |
+| r = 3 mm, receiver azimuth 150° | 0.0332219177165 | 0.0332219292906 ± 8.24e−9 |
+
+For the tilted point, multiply the on-axis point result by cos(30°) since the full disk lies in the emitting hemisphere and odd transverse terms cancel. The last row uses an independent tensor quadrature. On each disk integrate normalized radius ρ with Gauss–Legendre on [0,1] weighted by 2ρ, and average equally spaced azimuths. For unit-disk coordinates (u,v) and (p,q), use source (0,3u,3v), receiver (20−2p,−4cp,4q), c = √3/2. For receiver minus source (x,y,z), average `16 x (cx−y/2)/(x²+y²+z²)²`. Increasing radial nodes from 8 to 16 with four times as many azimuths changed the result by less than 1e−14. This checks convergence without providing a rigorous error bound.
+
+For these smooth fixtures require absolute fraction error ≤ 2e−7 for the specified 16-scramble mean, report SE and compare coarser estimates. Check back-facing zero, disabled objects, duplicate shadowing and `bare = remaining + sum(blocked)` per pair to 1e−12 relative to nonzero bare power plus 1e−15 mW absolute. Check zero-reference ratios separately. Independent probes must not be summed as an energy budget.
+
+For the released `bench_study.py`, order 18 and seeds 17, 21, 59, 86 gave mean bare 475.36746 nW and remaining 145.43636, 106.61782, 44.21909, 17.58046, 8.62448, 3.04816 and 0.79607 nW for 01–07. Compare against these rounded figures within 0.00001 nW only for replay of the same generator, fixtures and algorithm. Sampling accuracy is a separate question.
+
+## V4 · Uncertainty and study decisions
+
+For a new study, declare the observable, acceptable absolute and relative errors, minimum useful signal, comparison set and stop rule **before** running it. State the cost of a false-clear decision. Log code and asset digests, operating system, CPU/GPU, library versions, thread counts, input units, model flags, tolerances, backend, sample generator and seed schedule. Preserve raw replicate results, including zeros and failures.
+
+1. For randomized quasi-Monte Carlo use complete independently scrambled [Sobol nets](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.qmc.Sobol.html) of 2^m samples. Start with at least eight independent replicates for a reported estimate and three increasing orders when assessing convergence. The four-seed release table remains historical evidence. Nested orders of one scramble are dependent.
+2. Within each replicate compute the actual statistic of interest, including the sum over source pairs. Reuse points to compare alternatives and compute **paired differences**. For M independent replicate values y, report the mean and `SE = sqrt(sum((y−mean)²)/(M(M−1)))`. For a ratio of means retain paired numerator and denominator values and account for covariance. Report undefined or unstable denominators. Do not treat individual Sobol points or shared-source estimates as independent trials.
+3. Give any interval's method, assumptions and nominal coverage. A Student interval on replicate means is approximate and can be unreliable for sparse or skewed leakage. Zero detected paths or zero empirical variance do not establish an upper limit. Record positive-weight counts, contribution concentration and support. Refine or use a separately validated targeted estimator. Do not use an independent-binomial limit on a scrambled net.
+4. For a precision claim require the uncertainty interval half-width and estimated refinement change each within their preallocated budgets. Validate the rule on known cases over repeated independent experiments. If budget, coverage or convergence fails, flag unresolved. Compare finalists on fresh seeds excluded from ranking. When claiming a winner among many alternatives account for selection or simultaneous comparisons. Otherwise report indistinguishable candidates.
+5. Budget separately for geometry, floating-point error, sampling, solver truncation, material calibration, alignment and model inadequacy. Record correlations and shared perturbations. Use conservative accumulation for bounded errors unless a tighter combination is justified. Never combine unknown systematic errors in quadrature by default.
+
+## V5 · Future physics and CAD gates
+
+These are proposed acceptance problems. The v0.3.0 bench cannot execute them.
+
+| Stage | Independent reference and exit criterion |
+| --- | --- |
+| CAD and mechanics | Import the same dimensioned annulus and beveled frustum as analytic, STEP and mesh fixtures, including rotated repeated instances and a unit conversion. Verify dimensions, topology, placement, face assignments, normals and material mapping after save/reload. Repeat at three decreasing tessellation errors. Require stable hit classification outside the uncertainty band and clearance error within the stated geometry budget. Missing units, unresolved face mapping or an open volume must give diagnostics. |
+| Optical train | Plane reflection obeys equal angles and preserves power for an ideal mirror. Test a known fold, normal and oblique refraction, total internal reflection, a plane slab with OPL nL and reduced translation L/n, analytic Gaussian waist and resonator limits. For well-conditioned unit tests target direction error ≤ 1e−10 rad and relative path error ≤ 1e−11, with absolute near-zero budgets specified. |
+| Scattering | Integrate a Lambertian lobe ρ/π to ρ. Test specular limits, passivity, applicable reciprocity and measured-table interpolation. On a closed synthetic ledger balance emitted, detected, escaped, absorbed and unresolved power. Deterministic lossless fixtures should balance to 1e−10 relative. For stochastic splitting report uncertainty, bias and truncation separately. Probe an analytically solvable multibounce series and weak paths with both direct and importance sampling. |
+| Fields | Check unit-mode self-overlap, orthogonal modes, identical fields in and out of phase and a centred circular stop. Equal Gaussian modes with common planar phase and lateral displacement d have power overlap `exp(−d²/w²)`. Double sampling and enlarge the window independently. Compare complex overlap, integrated power and phase away from zeros. Require ≤ 1e−6 absolute normalized overlap error for smooth reference fixtures and report unresolved aliasing or clipping. |
+| Noise | Reproduce the moving-return fixture below, test two correlated movers, compare nonlinear time-domain and small-signal predictions, and state calibration, spectrum convention and valid frequency range before quoting displacement or strain. |
+
+### First coherent benchmark
+
+Use one normalized readout mode with 1 W local oscillator, a matched parasitic return of amplitude ratio ε = 1e−6, λ₀ = 1064 nm in vacuum, static phase φ₀ and normal-incidence reflector displacement x increasing the round trip. With forward phase positive, the synthetic direct-detection test is
+
+```math
+\Delta\phi=4\pi x/\lambda_0,\qquad
+P/P_0=1+\epsilon^2+2\epsilon\cos(\phi_0+\Delta\phi).
+```
+
+At quadrature φ₀ = π/2 and x = 1 pm, Δφ ≈ 1.18104987e−5 rad and the linear fractional power change is −2.36209974e−11. Compare the difference to the analytic sine form to avoid subtracting two nearly equal totals. Target relative error ≤ 1e−5 on this nonzero response. At φ₀ = 0 the linear term vanishes. Check the quadratic response and a full fringe for x = λ₀/2. Test phase invariance under a large common path offset.
+
+For a linearized readout y with transfer vector H and one-sided displacement cross-spectrum S, `Syy = H S H†`. Divide its square root by the magnitude of the calibrated readout-per-metre transfer to report m/√Hz, excluding singular frequencies. Strain needs the appropriate strain response. Large motion produces nonlinear frequency mixing and requires a separate time-domain check. See [Scattered Light Control in Advanced LIGO](https://dcc.ligo.org/LIGO-P1000002/public) and [Reducing Scattered Light in LIGO's Third Observing Run](https://arxiv.org/abs/2007.14876) for physical context. The toy readout has no detector calibration.
+
+## V6 · Delivery and performance
+
+- Keep the current Python, Node and Windows checks. Add headless Linux Qt coverage, installed wheel and CLI tests, legacy migration and atomic-write failure tests. Verify end-view area and picking, cancellation, stale-result rejection, undo and unsaved changes. Introduce type, lint and coverage checks incrementally with reviewed exceptions. Test an offline Windows install, launch, save/reopen, uninstall and upgrades on a clean machine before promising offline deployment.
+- Benchmark identical workloads with pinned inputs and numerical policies. Include the 171-row sweep, a nearly flat clearance case, the two-source fold, sparse and dense shadows, and later a large multi-instance CAD scene. Record warm-up, cold start, at least ten warm repetitions, median, spread, peak memory, thread counts and raw samples. Break out setup, building acceleration data, copies and reporting. Compare reference and candidate outputs first. Reject a speed claim if it depends on reduced accuracy or excludes a material cost.
+- For viewport trials record hardware, driver, DPI, backend and fixed camera track. Compare frame-time distributions over at least 1,000 frames, input latency, peak memory, startup, package size and selected IDs. Verify pick positions against known world points at multiple scales and offsets. Set numerical and usability thresholds with the target workstation before selection. No performance target has yet been demonstrated.
