@@ -2,6 +2,16 @@
 
 ## Current handoff
 
+**30 December 2026 · Headless optical trace under review.** [Main at 2cb66ce](https://github.com/firozkhanphy/VanePlan/tree/2cb66ce9b1ec4db7deff6cc77fa86ee4fe42cde7) includes the [#7](https://github.com/firozkhanphy/VanePlan/pull/7) plate intersection fixes. The existing bench performs **Prescribed diffuse transfer** and **Beam clearance**. [Published v0.3.0](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0) predates the new trace and subsequent desktop work.
+
+**Codex branch** [`feature/laser-to-detector` at 4981353](https://github.com/firozkhanphy/VanePlan/tree/49813534e552078e547c4b430b7445ebac0269c7) adds [an explicit laser-to-detector experiment](docs/optical-trace.md). Run `python -m optical_trace` from source with the numerical dependencies. The trace connects a Gaussian source, mirror-face power split, nearest physical hits, detector maps and a matched absorbing stop. The [validation checks](VALIDATION.md#laser-to-detector) cover ancestry, power closure, the point limit and an independent footprint calculation. Weak signals require replicated sampling. This is a geometric power model with one scatter generation and no field or hardware validation.
+
+**Next handoff.** Antigravity owns [#9](https://github.com/firozkhanphy/VanePlan/pull/9), inspected at `b555ece`. The trace uses the existing Plate adapter only. Check the point-event result, mirror orientation, physical ledger and stop independently before adoption. Once the interfaces are accepted, Codex should demonstrate a blank-to-result Windows trace with path highlighting, measurements and a matched comparison. This [revised priority](ROADMAP.md#near-term-plan) supersedes separate inspector or profile-editor work. The maintainer decides integration and release.
+
+## Earlier desktop handoff
+
+The following snapshot records the earlier sequence and ownership at the time of the Windows preview.
+
 **30 December 2026** · [Integrated source 2af8eed](https://github.com/firozkhanphy/VanePlan/tree/2af8eed51680a9c5e48e3e996df0b3892435629a) · [Integration checks](https://github.com/firozkhanphy/VanePlan/actions/runs/52776966734) · [Main checks](https://github.com/firozkhanphy/VanePlan/actions/runs/52777228971) · [Live pull requests](https://github.com/firozkhanphy/VanePlan/pulls)
 
 Start with [AGENTS.md](AGENTS.md). Compare this snapshot with live main and open PRs before assigning work. The maintainer approves integration and releases. The coordinator maintains the plan. Codex and Antigravity own individual tasks.

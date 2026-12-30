@@ -2,6 +2,61 @@
 
 This document separates **observed v0.3.0 behavior** from **proposed acceptance tests**. All numerical cases below are synthetic. Passing them demonstrates agreement with a stated model over tested inputs. Physical validation also requires independent measurements or justified external comparisons with traceable uncertainties.
 
+## Laser to detector
+
+Use the [fixed geometry and reproduction commands](docs/optical-trace.md). Run `python -m unittest -v test_optical_trace` and the full suite. These checks cover geometric power transport. Neither the reference nor the tracer models field diffraction at the stop.
+
+### Launch and propagation
+
+In each transverse dimension draw an independent waist position with standard deviation w₀/2 and slope with standard deviation λ/(2πw₀). For waist station s₀, back-propagate to the launch plane as position minus s₀ times slope. Normalizing the 3D direction preserves its transverse slope. At a normal plane s in free space the marginal 1/e² intensity radius is
+
+    w(s)² = w₀² + (λ (s − s₀) / (π w₀))².
+
+This is a paraxial phase-space model for an ideal TEM₀₀ beam. The source limits the 1/e² divergence to 10 mrad. The tilted-frame test measures twice the sampled standard deviation on each axis at 0, 100, 300 and 800 mm with s₀ = 100 mm, w₀ = 0.2 mm and λ = 1000 nm. Require 0.1% relative agreement. At one Rayleigh range a centered circular bore of radius w₀ transmits 1 − exp(−1) from the general fraction 1 − exp(−2a²/w²). Require absolute error below 0.004.
+
+For the example, unfold the specular reflection across M. D1 becomes a disk centered at X = 200 mm. Rays within radius 10 mm at both X = 0 and X = 200 remain in that cylinder by convexity. At the tilted mirror their radius on the face is at most 10√2 mm, below 15 mm. The stop has minimum Z = 25 − 20/√2 > 10 mm, and reflection preserves Z. Thus the ideal lost power on this specular fold, including any additional stop loss, is bounded above by
+
+    0.990 W × [exp(−200/w(0)²) + exp(−200/w(200)²)] < 3.85 × 10⁻²² W
+
+with radii in mm. This is a union bound under the continuous Gaussian model, far below the sampled resolution. It does not bound loss from diffraction, misalignment or other real optics.
+
+### Independent D2 references
+
+**Point illumination.** The axial 1 W launch deposits 1 mW into the Lambertian lobe. The mirror normal has cosine 1/2 to the center of D2. Integrate the product of emission and reception cosines divided by π times squared separation over D2. The odd transverse term integrates to zero. At squared distance 5000 mm² the result is 0.001 W × 0.5 R²/(5000 + R²). At the halfway stop the open radius of 2 mm projects to R = 4 mm. The unobstructed R is 10 mm. With `--chief --order 18 --replicates 8`, the trace gave **9.81045 ± 0.00795** and **1.59597 ± 0.00288 µW** against **9.803921569** and **1.594896332 µW**.
+
+**Extended beam.** [The independent integral](optical_reference.py) uses no trace or bench imports. In mm let H = (100+y, y, z) be the footprint point, x = 100+y, b = (0.001064/(4π))² the slope variance and V = 1 + bx² the transverse variance. Integrate over 2y² + z² ≤ 225 with density
+
+    exp(−(y²+z²)/(2V)) × (1 − bxy/V) / (2πV).
+
+The extra factor is the conditional mean of 1 − slopeᵧ, the Jacobian for crossing X − Y = 100. Slopes ≥ 1 and upstream stop interception have negligible probability here. The standard deviation of either slope is below 0.000085, and the incoming segment would need Z above 10.85 mm before X = 111 mm. These omissions are specific to this benchmark.
+
+Let c point from mirror center M to D2, L = √5000, s = c·(H−M), a = H−M−sc and q = (L/2−s)/(L−s). The open disk projects onto D2 with center displacement −(1−q)a/q and radius 2/q. Clip it against D2. A path between these finite disks cannot bypass the 20 mm outer radius since both transverse endpoint radii are at most 15 mm. The integrand for any point on D2 is in the emitting hemisphere.
+
+For displacement r from H to the visible disk boundary, the Lambertian fraction is the projected solid angle divided by π. By the vector-area identity on the unit sphere this equals
+
+    n · ∮ (r × dr)/|r|² / (2π).
+
+Orient each visible boundary arc about +c. Integrate the arcs by Gauss–Legendre quadrature and the mirror density by tensor Gauss–Hermite quadrature. With 24 nodes per arc, 24, 96 and 384 Hermite nodes per axis give baffled powers 1.5974082683, 1.5974082465 and 1.5974082464 µW. The unbaffled result is 9.8076100684 µW at those orders. This refinement check provides numerical evidence. A rigorous integration error bound remains open.
+
+### Replicated sampling
+
+Each launch carries P/2^order in one replicate. Four scrambled Sobol coordinates generate the independent Gaussian coordinates and slopes. Use 30-bit cell midpoints to exclude inverse-normal infinities. Two more coordinates sample a uniform projected unit disk for the cosine lobe. Its density cos θ/π cancels the Lambertian direction weighting. The diffuse child's weight is incident power times the diffuse fraction. Each branch ends in exactly one sink. No extra detector connection is scored.
+
+The table reports mean µW ± one standard error of the replicate means, using the sample standard deviation divided by √replicates. Use `python -m optical_trace --order N --replicates K --seed S` on [4981353](https://github.com/firozkhanphy/VanePlan/tree/49813534e552078e547c4b430b7445ebac0269c7). Designs share the same draws. Refinements with the same seed are correlated.
+
+| N | K | S | D2 without stop | D2 with stop |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 8 | 17 | 10.25391 ± 0.48828 | 1.34277 ± 0.41009 |
+| 13 | 8 | 17 | 10.04028 ± 0.16107 | 1.44958 ± 0.07802 |
+| 16 | 8 | 17 | 9.79614 ± 0.02360 | 1.56403 ± 0.03338 |
+| 18 | 8 | 17 | 9.79137 ± 0.01217 | 1.57261 ± 0.01427 |
+| 18 | 32 | 17 | 9.79769 ± 0.00580 | 1.60027 ± 0.00729 |
+| 17 | 8 | 1234 | 9.84478 ± 0.03253 | 1.57452 ± 0.01505 |
+
+For paired powers A without and B with the stop, estimate reduction by 1 − r with r = mean(B)/mean(A). Estimate its standard error to first order from the standard error of B − rA divided by mean(A). Suppress the ratio if either estimate has no sampled power. Replicate spread cannot rule out missed paths. The trace resolves the stop effect, but cannot distinguish the small point-to-footprint correction at this precision.
+
+The automated sampler checks use eight order-14 replicates and require over 100 hits per target and errors within the larger of five estimated standard errors and 2% of the reference. These are regression gates. Deterministic two-fold, capped cavity, angular cone, inactive face, laser-off, scene reorder, map integration, snapshot replay and linearity tests complement the statistical checks.
+
 ## Desktop baffle explorer
 
 Sort the same candidate in both directions, including mixed power units and exact ties. Combine a shape filter and a plot click while sorted, preview a different row, apply it and undo. The original solver index, geometry and unfiltered CSV order must agree throughout.
