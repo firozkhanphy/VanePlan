@@ -10,8 +10,15 @@
 | Accepted direction | Support true slants, skew bores, conical and beveled profiles, arbitrary imported geometry, mandatory STEP and suitable mesh interchange. An existing design must be configurable, testable and comparable against its original. |
 | Accepted direction | Coherent fields, optical phase, mode overlap and motion-induced interferometer noise are first-class design requirements. Retain the information needed to implement them incrementally. |
 | Accepted direction | Converge on a unified local Windows application with a headless scientific workflow. Incorporate the offline tube functions or retire the separate browser app after a migration path exists. Keep Python for scientific scripting, independent references and analysis. |
+| Accepted direction · 2026-12-30 | Give the desktop a distinct engineering identity across the bench, explorer and future tools. Organize actions by workflow and scope. Layout, icons, palette and rendering technology are still open. |
 | Proposed contract | Versioned immutable scenes, SI kernel inputs, right-handed rigid transforms, typed observables, separate geometric, radiometric and field computations, replaceable kernels. Review these conventions before persisting a new schema. |
 | Open experiments | Exact package layout, serialized schema name, CAD library, acceleration structure, solver choices, Rust adoption, viewport, installer and performance budgets. The Rust preference gives it priority for evaluation. No timing or compatibility result is implied. |
+
+## Desktop decisions · 2026-12-30
+
+- **Implemented in [#5](https://github.com/firozkhanphy/VanePlan/pull/5).** Sorting and filters map to stable indices within one sweep. The plot, table, inspector and preview share the candidate identity. Preview is geometry only. Apply edits the scene through history. CSV preserves solver order. Keep sampled zero hits distinct from positive estimates.
+- **Implemented in [#6](https://github.com/firozkhanphy/VanePlan/pull/6).** A reusable Qt-managed process per window runs the headless engine. Immutable job inputs and request numbers guard against stale results. Terminating the isolated process allows cancellation during a kernel call, with startup cost on the next job. Elapsed time and phase describe progress. Responsiveness and computation time are separate metrics.
+- **Proposed UI approach.** The main window, explorer, activity panel and viewport each define colors locally. Before extending the toolset, map command scope and share reusable actions, spacing, typography and semantic color roles across new controls. Distinguish selection, beam identity, power, clearance and uncertainty using text or symbols as well as color. Keep drawing styles independent of computed results. Trial the actual inspect, sweep, compare and apply workflow before fixing a palette or rebuilding the window.
 
 ## Boundaries and execution
 

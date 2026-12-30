@@ -4,16 +4,30 @@
 
 The sequence below is proposed. Milestones describe evidence needed to move on. Release dates, PR numbers and specific implementations remain open. [STATUS.md](STATUS.md) names the baseline. [ARCHITECTURE.md](ARCHITECTURE.md) separates agreed direction from proposed contracts. V1–V6 refer to [VALIDATION.md](VALIDATION.md).
 
+## Near-term plan
+
+**Product decision, 30 December 2026.** The desktop needs a distinctive, coherent engineering interface. Improve the layout, command structure, tools, settings and palette together. The choice of colors, exact layout, rendering backend and release contents remain open.
+
+**Proposed order for the next desktop iteration**
+
+1. Exercise the [integrated preview](STATUS.md#current-handoff) on Windows. Complete the focused contact review. Keep nominal tube imports visibly separate from tolerance-qualified designs.
+2. Before adding more toolbars, inventory repeated actions and identify what belongs to the project, the current selection, the viewport and a running analysis. Give new controls shared style definitions and reusable actions. Keep measurement math headless. Avoid a new desktop framework or a palette-only rewrite.
+3. Build component inspection and two-component measurements. For beam–plate inspection, label the local coordinates, station, incidence convention and Gaussian radius. Distinguish the infinite plane, bounded face, open bore, solid contact and envelope clearance. Selection and measurement should leave the model and undo history intact.
+4. After the intersection work, agree on a local axial profile with entrance and exit dimensions and finite edge thickness. Start with conical and beveled bores and a cylindrical limit. Share the profile between geometry, clearance, editing and preview. Preserve the longer-term arbitrary geometry and STEP requirements in M1–M2.
+5. Review the complete workflow before the next release. Compare designs at ordinary laptop resolution and 100%, 125% and 150% Windows scaling. Check dense tables, keyboard operation, viewport space, persistent units and readable text or symbol alternatives to color. Verify cancel, preview, apply and undo. Ask the maintainer to choose the visual direction using real bench scenes.
+
+The v0.4.0 workbench is a planning target. Keep the scientific, CAD and coherent-field milestones below visible while delivering smaller increments.
+
 ## M0 · Establish reliable comparisons
 
 **First priority.** Keep the v0.3.0 source and study reproducible. Resolve the high-impact numerical findings before expanding the optimizer.
 
-1. Review Antigravity's scoped numerical PR independently. For ellipse work, compare a robust distance method against the [full-grid reference](AUDIT_ASSESSMENT.md#reproduce-the-independent-comparison). Preserve fixed Case 05, distinguish lower bounds from intersections and report actual refinement limits. Regenerate affected results in the responsible follow-up PR, retaining inputs and explaining reranked cases.
+1. Preserve the [merged clearance correction](https://github.com/firozkhanphy/VanePlan/pull/3). For ellipse work, compare a robust distance method against the [full-grid reference](AUDIT_ASSESSMENT.md#reproduce-the-independent-comparison). Preserve fixed Case 05, distinguish lower bounds from intersections and report actual refinement limits. Regenerate affected results in the responsible follow-up PR, retaining inputs and explaining reranked cases.
 2. In separate changes, handle the A4 false miss, contact/tie policies, unstable roots and unsupported geometry scales. Exercise the cap counterexample and document behavior at the resource limit. Address grid rounding in both tube engines with a conservative tick rule.
 3. Preserve tube-import diagnostics in headless reports and prevent a failed original tolerance check from disappearing. Document sample dependence, zero-hit handling and sweep denominators. Establish finite-disk references and replicated uncertainty before ranking weak leakage.
 4. Protect current workflows with installed CLI, Node parity and Qt tests. Add focused regression cases for each fix. Improve atomic saves and the end-on view independently of any renderer replacement.
 
-**Exit.** V1–V4 fixtures are reproducible, numerical limits are visible, historical changes are explained, and the next reviewer can reproduce each corrected verdict. No implementation change is included in this documentation handoff.
+**Exit.** V1–V4 fixtures are reproducible, numerical limits are visible, historical changes are explained, and the next reviewer can reproduce each corrected verdict.
 
 ## M1 · Agree on interfaces and test the hardest assumptions
 
@@ -46,18 +60,12 @@ Propagate sampled complex fields with explicit edge diffraction, polarization an
 
 ## M5 · Optimize and deliver the unified Windows application
 
-Develop the desktop incrementally across M1–M4. Move expensive studies to cancellable jobs, expose path and error diagnostics and adopt a viewport after the V6 comparison. Compare fast discrete search against exact small cases. Expand to constrained shape, position and tolerance optimization only when the objective and error bars are credible. Validate finalists independently.
+Develop the desktop incrementally across M1–M4. Preserve cancellable bench analysis and sweeps, expose path and error diagnostics and adopt a viewport after the V6 comparison. Compare fast discrete search against exact small cases. Expand to constrained shape, position and tolerance optimization only when the objective and error bars are credible. Validate finalists independently.
 
 Preserve offline tube sizing, fixed-layout rechecks, visibility inspection, pointing headroom, count comparisons and useful exports in the desktop workflow or agree on explicit retirements. Publish migration examples and check old files before retiring `VanePlan.html`. Maintain Python/JS parity while both implementations remain supported.
 
 **Exit.** A clean Windows machine can install offline and reproduce a saved study. Provide dependency locks, license review, integrity information and a versioned migration path. Demonstrate an imported baffle comparison from geometry through a stated optical observable with reproducible errors. Obtain explicit maintainer approval before a release.
 
-## Next independent tasks
+## Coordination
 
-| Work | Scope | Handoff |
-| --- | --- | --- |
-| Numerical correction | Antigravity's existing assignment. Confirm exact files in its PR. | A different reviewer reruns the pinned and corrected cases and compares fixed geometry before accepting new rankings. |
-| Independent verification | Read-only references and failure cases from the assessment. Coordinate before adding tests in a shared file. | Return case parameters, discrepancies and error budgets to the implementing PR. |
-| Tooling or interface work | Pick one unclaimed area after reviewing active branches. A CLI round-trip test in a separate file is a low-conflict starting point. | Record contracts affected and checks run. Avoid file moves while numerical work is in flight. |
-
-Follow [AGENTS.md](AGENTS.md). Ownership is per task. Choose implementers and reviewers for each task according to scope and independence.
+Use the [current handoff](STATUS.md#current-handoff) and [live pull requests](https://github.com/firozkhanphy/VanePlan/pulls) for owners and dependencies. Keep a single writer per overlapping change. Follow [AGENTS.md](AGENTS.md) when handing work to another contributor.
