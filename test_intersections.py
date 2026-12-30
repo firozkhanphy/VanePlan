@@ -193,6 +193,27 @@ class FiniteSegmentIntersections(unittest.TestCase):
         self.assertEqual(first_hit(p_og, (-2, 3, 0), (2, 3, 0))[0], 0.25)
         self.assertEqual(first_hit(p_og, (2, 3, 0), (-2, 3, 0))[0], 0.25)
 
+    def test_outer_side_wall_entry_before_bore(self):
+        # Segments entering through the outer side wall before reaching the bore must
+        # report the earlier outer-wall contact rather than the upper slab endpoint.
+        p = Plate("P", (0, 0, 0), outline="ellipse", outer=(20, 20), hole=(3, 3), thickness=2)
+        a = (-2, 36, 0)
+        self.assertAlmostEqual(first_hit(p, a, (1, 0, 0))[0], float(Fraction(4, 9)), places=15)
+        self.assertAlmostEqual(first_hit(p, (1, 0, 0), a)[0], float(Fraction(1, 12)), places=15)
+        self.assertAlmostEqual(first_hit(p, a, (1, 3, 0))[0], float(Fraction(16, 33)), places=15)
+        self.assertEqual(first_hit(p, (1, 3, 0), a)[0], 0.0)
+
+        # Rotated rectangular outline: roll=45 puts the outer edge at |y| = 10*sqrt(2) on z = 0.
+        p_rot = Plate(
+            "PR", (0, 0, 0), roll=45, outline="box", outer=(10, 10), hole=(3, 3), thickness=2
+        )
+        a_r = (-2, 30, 0)
+        y_edge = 10.0 * math.sqrt(2.0)
+        self.assertAlmostEqual(first_hit(p_rot, a_r, (1, 0, 0))[0], (30.0 - y_edge) / 30.0, places=14)
+        self.assertAlmostEqual(first_hit(p_rot, (1, 0, 0), a_r)[0], 0.1, places=14)
+        self.assertAlmostEqual(first_hit(p_rot, a_r, (1, 3, 0))[0], (30.0 - y_edge) / 27.0, places=14)
+        self.assertEqual(first_hit(p_rot, (1, 3, 0), a_r)[0], 0.0)
+
     def test_zero_thickness_no_systematic_fallback(self):
         from unittest import mock
         import bench

@@ -765,7 +765,11 @@ def _exact_first_hit_decimal(plate, a_w, b_w):
                 f_lo_sign = circle_frac_eval(va_f, vb_f, plate.hole[0], slab_f[0])
                 if f_lo_sign >= 0:
                     return float(slab_f[0])
-            if strictly_in_outer(slab_f[1]):
+            if (
+                f_lo_sign is not None
+                and f_lo_sign < 0
+                and strictly_in_outer(slab_f[1])
+            ):
                 f_hi_sign = circle_frac_eval(va_f, vb_f, plate.hole[0], slab_f[1])
                 if f_hi_sign < 0:
                     return math.inf
