@@ -22,7 +22,9 @@ The original need for independent, local beam-tube design remains. The bench gen
 
 ## Working boundaries
 
-The source desktop adds a [baffle explorer](docs/baffle-explorer.md) for existing sweep results. It shares the bench table, compares against the committed design at matching sampling and previews a separate geometry without scatter rays. The v0.3.0 solver reports a lower bound only. A failed bound remains unresolved unless the solver supplies a definite violation. The explorer accepts the extra diagnostic fields from PR #3 when present. The numerical engines, CSV schema and synchronous sweep remain unchanged.
+The source desktop adds a [baffle explorer](docs/baffle-explorer.md) for existing sweep results. It shares the sortable bench table, compares against the committed design at matching sampling and previews a separate geometry without scatter rays. The v0.3.0 solver reports a lower bound only. A failed bound remains unresolved unless the solver supplies a definite violation. The explorer accepts the extra diagnostic fields from [PR #3](https://github.com/firozkhanphy/VanePlan/pull/3), now merged on main.
+
+Desktop analysis and sweeps run in a single reusable child process per window. Edits supersede incompatible work, and users can cancel and retry. The CLI, numerical kernels, seed and CSV order are unchanged by this desktop work. See the [responsiveness checks](VALIDATION.md#background-desktop-calculations) for process costs and limitations.
 
 - **Beam and plate.** The envelope is a paraxial, free-space radius plus deterministic allowances. The solver sweeps bounding spheres along each finite leg, including endpoints. An ideal return advances the waist reference and walk, then becomes independent. The plate has a centred straight bore normal to its faces, or is solid. Box and ellipse describe half sizes. No bevel, skew bore, cone, aperture array, CAD model, 3D assembly tolerances, contact check or housing fit.
 - **Power.** Sources have prescribed, already scattered hemispherical power. Receivers are independent one-sided probes. Geometry tests segment visibility. `blocked_mw` partitions the contribution removed from a particular receiver. It does not measure absorbed heat. Beam wings do not generate sources. Missing capabilities include optical trains, secondary scattering, materials, diffraction, polarization, coherent summation and motion-to-readout coupling.
@@ -38,7 +40,7 @@ The source desktop adds a [baffle explorer](docs/baffle-explorer.md) for existin
 | First | A refinement cap can hide an inconclusive result. Extreme grazing tests can miss material. Tube import can lose a failed clearance check. | Reproduce the cap, grazing and import fixtures before changing behavior. |
 | High | No production uncertainty estimate. Repeated samples, undocumented numerical error budgets and ambiguous interpretation of zero hits can change choices. | Independent scrambles, paired differences and held-out verification. |
 | High | Three problem-specific engines, duplicate tube math, mutable lists in frozen objects and incomplete input/output provenance. | Versioned adapters and independent parity fixtures before moving modules. |
-| Planned | Synchronous GUI, end-view collapse, no depth test, fragile file saves, no locked offline install, incomplete CLI and UI coverage. | Separate PRs for file safety, responsive jobs, viewport trials and distribution. |
+| Planned | End-view collapse, no depth test, fragile file saves, no locked offline install, incomplete CLI and UI coverage. | Separate PRs for file safety, viewport trials and distribution. |
 
 ## Evidence and upkeep
 

@@ -6,7 +6,7 @@ import sys
 from dataclasses import fields, replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -45,15 +45,14 @@ from bench import (
     Disk,
     Plate,
     Source,
-    analyse,
     apply_candidate,
     demo,
     read_scene,
     return_leg,
-    sweep,
     write_csv,
 )
 from bench_explorer import Explorer, SHAPES, power_text
+from bench_jobs import Activity, Grid, Job, Simulation
 from bench_view import View
 
 GROUPS = {
@@ -306,6 +305,14 @@ class Window(QMainWindow):
                 button("Export…", self.export),
             )
         )
+        self.jobs = Simulation(self)
+        self.analysis_job = self.sweep_job = self.retry_job = None
+        self.activity = Activity(self.jobs)
+        self.jobs.completed.connect(self.calculated)
+        self.jobs.failed.connect(self.calculation_failed)
+        self.activity.cancel.connect(self.cancel_calculation)
+        self.activity.retry.connect(self.retry_calculation)
+        layout.addWidget(self.activity)
         split = QSplitter()
         layout.addWidget(split, 1)
         left = QWidget()
@@ -516,6 +523,22 @@ class Window(QMainWindow):
             self.workspace.setCurrentIndex(0)
 
     def invalidate(self):
+        # A change in the target or grid invalidates only the sweep.
+        self.sweep_job = None
+        self.activity.queued = False
+        if self.jobs.current and self.jobs.current.grid:
+            self.jobs.cancel()
+            self.activity.finish()
+            self.statusBar().showMessage("Sweep discarded after a change to its inputs.")
+        elif self.jobs.current:
+            self.activity.sync()
+        if self.retry_job and self.retry_job.grid:
+            if self.results is None:
+                # The failed/cancelled comparison can still be retried on its own.
+                self.retry_job = replace(self.retry_job, grid=None)
+            else:
+                self.retry_job = None
+                self.activity.finish()
         self.close_explorer()
         self.rows = []
         self.explorer.clear()
@@ -552,6 +575,10 @@ class Window(QMainWindow):
 
     def recompute(self):
         self.invalidate()
+        job = Job(self.scene.json(), self.samples())
+        if self.analysis_job == job and self.results is not None:
+            return
+        self.retry_job = self.analysis_job = None
         self.results = None
         self.view.result = None
         self.view.update()
@@ -559,11 +586,47 @@ class Window(QMainWindow):
             v.setText("—")
         for table_ in [self.checks, self.pairs]:
             table_.setRowCount(0)
-        try:
-            r = analyse(self.scene, self.samples(), draw=28)
-        except (ValueError, OverflowError) as e:
-            self.statusBar().showMessage(str(e))
+        self.statusBar().clearMessage()
+        self.jobs.submit(job)
+
+    def calculation_failed(self, job, message):
+        self.retry_job = self.sweep_job or job
+        self.sweep_job = None
+        self.activity.queued = False
+        self.activity.finish(f"{job.title} failed", message)
+
+    def cancel_calculation(self):
+        if not self.jobs.current:
             return
+        self.retry_job = self.sweep_job or self.jobs.current
+        self.sweep_job = None
+        self.activity.queued = False
+        self.jobs.cancel()
+        self.activity.finish("Cancelled", "No partial results were applied.")
+
+    def retry_calculation(self):
+        if self.retry_job and self.retry_job.grid:
+            self.scan()
+        else:
+            self.recompute()
+
+    def calculated(self, job, result):
+        # Delivery runs on the GUI thread. Recheck the snapshot even after matching run ID.
+        if (job.scene, job.order) != (self.scene.json(), self.samples()):
+            self.recompute()
+            return
+        self.activity.finish()
+        if job.grid:
+            if self.sweep_job == job and tuple(self.selection() or ()) == ("plates", job.grid.index):
+                self.show_sweep(job, result)
+            return
+        self.analysis_job = job
+        self.show_analysis(result)
+        if self.sweep_job:
+            self.activity.queued = False
+            self.jobs.submit(self.sweep_job)
+
+    def show_analysis(self, r):
         self.results = r
         self.view.result = r
         pairs = r["pairs"]
@@ -729,6 +792,8 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if not self.abandon():
             event.ignore()
+            return
+        self.jobs.shutdown()
 
     def reset(self, scene, path=None):
         if not self.abandon():
@@ -775,13 +840,17 @@ class Window(QMainWindow):
 
     def export(self):
         if self.results is None:
-            return self.warn("Fix the scene errors first.")
+            return self.warn("Complete a bench analysis before exporting.")
         path, _ = QFileDialog.getSaveFileName(
             self, "Export scene and numerical report", "report.json", "JSON (*.json)"
         )
         if path:
             try:
-                report = analyse(self.scene, self.samples())
+                # Export the matched run without viewport-only rays or a second simulation.
+                report = dict(self.results)
+                report["pairs"] = [
+                    {k: v for k, v in pair.items() if k != "rays"} for pair in report["pairs"]
+                ]
                 Path(path).write_text(
                     json.dumps(
                         {"scene": json.loads(self.scene.json()), "results": report},
@@ -794,7 +863,6 @@ class Window(QMainWindow):
                 self.warn(e)
 
     def scan(self):
-        self.invalidate()
         if not self.selection() or self.selection()[0] != "plates":
             return self.warn("Select a baffle in Components.")
         try:
@@ -812,21 +880,31 @@ class Window(QMainWindow):
                 if self.scene.plates[i].opening == "solid"
                 else parse_vector(self.scales.text())
             )
-            seed = 17  # Match the committed analysis for the power comparison.
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                self.rows = sweep(
-                    self.scene,
-                    i,
-                    angles,
-                    scales,
-                    self.samples(),
-                    seed=seed,
-                    axis=axis,
-                    compare=self.compare.isChecked(),
-                )
-            finally:
-                QApplication.restoreOverrideCursor()
+            if not all(math.isfinite(x) for x in (*angles, *scales)):
+                raise ValueError("Use finite angles and hole scales.")
+            grid = Grid(i, tuple(angles), tuple(scales), axis, self.compare.isChecked())
+            job = Job(self.scene.json(), self.samples(), grid=grid)
+        except (ValueError, OverflowError) as e:
+            return self.warn(e)
+        if self.sweep_job == job:
+            if self.rows:
+                self.open_explorer()
+            return
+        self.invalidate()
+        self.retry_job = None
+        self.sweep_job = job
+        base = replace(job, grid=None)
+        if self.results is None or self.analysis_job != base:
+            # At startup or after an edit, reuse the in-flight comparison analysis.
+            self.activity.queued = True
+            self.jobs.submit(base)
+            self.activity.sync()
+        else:
+            self.jobs.submit(job)
+
+    def show_sweep(self, job, rows):
+        self.rows = rows
+        with QSignalBlocker(self.sweep_table):
             fill(
                 self.sweep_table,
                 [
@@ -842,14 +920,12 @@ class Window(QMainWindow):
                     for r in self.rows
                 ],
             )
-            self.explorer.load(self.scene, i, self.results, self.rows, self.samples(), seed)
-            self.explore.setEnabled(bool(self.rows))
-            self.open_explorer()
-            self.statusBar().showMessage(
-                "Frontier compares clear designs with positive sampled power. Known incomplete refinements are excluded."
-            )
-        except (ValueError, OverflowError) as e:
-            self.warn(e)
+        self.explorer.load(self.scene, job.grid.index, self.results, self.rows, job.order, job.seed)
+        self.explore.setEnabled(bool(self.rows))
+        self.open_explorer()
+        self.statusBar().showMessage(
+            "Frontier compares clear designs with positive sampled power. Known incomplete refinements are excluded."
+        )
 
     def apply_row(self):
         j = self.explorer.selected_candidate()
@@ -888,8 +964,16 @@ def main():
     if "--smoke-test" in sys.argv:
         app.processEvents()
         win.scan()
+        from PySide6.QtCore import QDeadlineTimer
+        from PySide6.QtTest import QTest
+
+        deadline = QDeadlineTimer(90000)
+        while win.jobs.busy and not deadline.hasExpired():
+            QTest.qWait(20)
         if not win.rows or not win.rows[0]["clear"]:
-            raise RuntimeError("No valid sweep result")
+            error = win.activity.message.text()
+            win.close()
+            raise RuntimeError(f"No valid sweep result. {error}")
         win.apply_row()
         win.revert()
         win.close()
