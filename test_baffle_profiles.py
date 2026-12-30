@@ -384,6 +384,103 @@ class ProfilePhysicsAndEquivalence(unittest.TestCase):
         self.assertEqual(empty.t.shape, (0,))
         np.testing.assert_array_equal(batch, indiv)
 
+    def test_local_normal_matches_component_frame_with_roll(self):
+        # Acceptance reproduction: rolled cardinal cone bore contact.
+        cone = AxisymmetricProfile(20, ((-2, 2), (2, 4)))
+        inv_n = 1.0 / math.sqrt(1.25)
+        p90 = ProfileBaffle("Cone", (0, 0, 0), cone, roll=90)
+        r = intersect_profile(p90, (3, 3, 0), (-3, 3, 0))
+        self.assertEqual(r.t[0], 0.5)
+        self.assertEqual(r.normal_kind[0], NORMAL_SMOOTH)
+        np.testing.assert_allclose(r.normal_world[0], [0.5 * inv_n, -inv_n, 0.0], atol=1e-12)
+        np.testing.assert_allclose(r.normal_local[0], [0.0, inv_n, 0.5 * inv_n], atol=1e-12)
+        np.testing.assert_allclose(r.normal_local[0], r.normal_world[0] @ p90.axes, atol=1e-14)
+
+        # Verify both vectorized fast path and exact fallback across rolled cardinal poses,
+        # covering bore cone, bore cylinder, outer wall, faces, on-surface starts, edges,
+        # strict interior starts, and misses.
+        db = AxisymmetricProfile.double_bevel(20, 2, 4, 4, 4, land_thickness=0.5)
+        orig_exact = bp._exact_profile_hit
+        poses = (
+            (0, 0, 0),
+            (0, 0, 90),
+            (0, 0, 180),
+            (0, 0, 270),
+            (0, 0, 15),
+            (90, 90, 0),
+            (0, 90, 37),
+            (90, 0, 45),
+            (180, 0, 90),
+            (0, -90, 60),
+        )
+        # Canonical rays in the unrotated world frame (u, v, z) = (y, z, x).
+        local_starts = np.array(
+            [
+                [3.0, 3.0, 0.0],     # smooth bore cone (vectorized)
+                [-3.0, 3.0, 0.0],    # smooth front face (vectorized)
+                [3.0, 10.0, 0.0],    # smooth back face (vectorized)
+                [0.0, 25.0, 0.0],    # smooth outer wall (vectorized)
+                [0.0, 20.0, -25.0],  # outer wall tangent (exact fallback)
+                [0.0, 3.0, 0.0],     # start exactly on bore cone (exact fallback)
+                [-2.0, 2.0, 0.0],    # edge vertex (NORMAL_EDGE -> NaN)
+                [0.0, 10.0, 0.0],    # strict interior start (NORMAL_INTERIOR -> NaN)
+                [-5.0, 1.0, 0.0],    # clean miss (NORMAL_NONE -> NaN)
+            ]
+        )
+        local_ends = np.array(
+            [
+                [-3.0, 3.0, 0.0],
+                [3.0, 3.0, 0.0],
+                [-3.0, 10.0, 0.0],
+                [0.0, 15.0, 0.0],
+                [0.0, 20.0, 25.0],
+                [0.0, 3.0, 5.0],
+                [2.0, 4.0, 0.0],
+                [0.0, 12.0, 0.0],
+                [5.0, 1.0, 0.0],
+            ]
+        )
+        # Also include a bore cylinder hit on the double bevel.
+        ref_p = ProfileBaffle("Ref", (0, 0, 0), cone)
+        ref_res = intersect_profile(ref_p, local_starts, local_ends)
+
+        for az, el, roll in poses:
+            baf = ProfileBaffle("RC", (0, 0, 0), cone, az=az, el=el, roll=roll)
+            # Build world rays that share the same physical orientation relative to the
+            # component normal (ignoring roll) to test roll invariance of t and normal_world.
+            n_int = bp._cardinal_normal(az, el)
+            n_basis = bp._axisymmetric_basis_for_cardinal_normal(n_int)
+            a_w = local_starts @ ref_p.axes @ n_basis.T
+            b_w = local_ends @ ref_p.axes @ n_basis.T
+            with mock.patch("baffle_profile._exact_profile_hit", wraps=orig_exact) as spy:
+                res = intersect_profile(baf, a_w, b_w)
+            self.assertGreater(spy.call_count, 0)
+            np.testing.assert_allclose(res.t, ref_res.t, atol=1e-13)
+            np.testing.assert_array_equal(res.normal_kind, ref_res.normal_kind)
+            smooth = res.normal_kind == NORMAL_SMOOTH
+            non_smooth = ~smooth
+            self.assertTrue(np.any(smooth))
+            self.assertTrue(np.any(res.normal_kind == NORMAL_EDGE))
+            self.assertTrue(np.any(res.normal_kind == NORMAL_INTERIOR))
+            self.assertTrue(np.any(res.normal_kind == NORMAL_NONE))
+            np.testing.assert_allclose(
+                res.normal_local[smooth], res.normal_world[smooth] @ baf.axes, atol=1e-13
+            )
+            np.testing.assert_allclose(
+                res.normal_world[smooth], res.normal_local[smooth] @ baf.axes.T, atol=1e-13
+            )
+            self.assertTrue(np.all(np.isnan(res.normal_local[non_smooth])))
+            self.assertTrue(np.all(np.isnan(res.normal_world[non_smooth])))
+
+        # Smooth bore-cylinder start and hit on rolled double bevel (roll=90).
+        db90 = ProfileBaffle("DB90", (0, 0, 0), db, roll=90)
+        r_cyl = intersect_profile(db90, [[-2.0, 0.0, 0.0], [0.0, 2.0, 0.0]], [[0.25, 2.5, 0.0], [0.0, 2.0, 3.0]])
+        self.assertTrue(np.all(r_cyl.normal_kind == NORMAL_SMOOTH))
+        np.testing.assert_allclose(
+            r_cyl.normal_local, r_cyl.normal_world @ db90.axes, atol=1e-13
+        )
+        np.testing.assert_allclose(r_cyl.normal_local[1], [0.0, 1.0, 0.0], atol=1e-13)
+
     def test_clearance_states_on_profile_baffle(self):
         cone = AxisymmetricProfile.cone(20, 2, 4, 4)
         b_cone = ProfileBaffle("Cone", (0, 0, 0), cone)

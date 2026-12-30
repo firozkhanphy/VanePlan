@@ -1616,6 +1616,9 @@ def _intersect_profile_impl(
         smooth = normal_kind == NORMAL_SMOOTH
         if np.any(smooth):
             normal_world[smooth] = normal_local[smooth] @ axes.T
+            if n_int is not None:
+                # Re-express smooth normals in the component's actual frame (including roll).
+                normal_local[smooth] = normal_world[smooth] @ baffle.axes
 
     res = ProfileHitResult(
         t=hit_t,
