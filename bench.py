@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import json
 import math
 from dataclasses import asdict, dataclass, fields, replace
@@ -351,8 +352,484 @@ def _extent(x, d, kind, size):
     )
 
 
+_INTERSECT_PREC = 140
+
+
+def _cardinal_trig(deg):
+    """Exact (cos, sin) tuple in {-1, 0, 1} for multiples of 90°, else None."""
+    if deg % 90.0 != 0.0:
+        return None
+    q = int(deg // 90.0) % 4
+    return ((1, 0), (0, 1), (-1, 0), (0, -1))[q]
+
+
+def _cardinal_axes(az, el, roll):
+    ta, te, tr = _cardinal_trig(az), _cardinal_trig(el), _cardinal_trig(roll)
+    if ta is None or te is None or tr is None:
+        return None
+    ca, sa = ta
+    ce, se = te
+    cr, sr = tr
+    u0 = (-sa, ca, 0)
+    v0 = (-ca * se, -sa * se, ce)
+    n = (ca * ce, sa * ce, se)
+    u = tuple(u0[i] * cr + v0[i] * sr for i in range(3))
+    v = tuple(v0[i] * cr - u0[i] * sr for i in range(3))
+    return np.array([[u[i], v[i], n[i]] for i in range(3)], dtype=float)
+
+
+@functools.lru_cache(maxsize=64)
+def _decimal_pi(prec):
+    from decimal import Decimal, localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = prec + 20
+
+        def atan_inv(n):
+            inv_n = Decimal(1) / Decimal(n)
+            inv_n2 = inv_n * inv_n
+            term = inv_n
+            total = term
+            k = 1
+            while True:
+                term = -term * inv_n2
+                step = term / Decimal(2 * k + 1)
+                nxt = total + step
+                if nxt == total:
+                    break
+                total = nxt
+                k += 1
+            return total
+
+        pi_d = Decimal(4) * (Decimal(4) * atan_inv(5) - atan_inv(239))
+    return +pi_d
+
+
+def _decimal_cos_sin(deg):
+    """High-precision (cos, sin) for a binary64 degree angle using current Decimal context."""
+    from decimal import Decimal, localcontext
+
+    exact = _cardinal_trig(deg)
+    if exact is not None:
+        return Decimal(exact[0]), Decimal(exact[1])
+    with localcontext() as ctx:
+        ctx.prec = _INTERSECT_PREC + 20
+        pi_d = _decimal_pi(_INTERSECT_PREC)
+        # Reduce angle into [-45, 45] deg by quarter-turns before Taylor series.
+        deg_d = Decimal.from_float(float(deg))
+        quads = int((deg_d / Decimal(90)).to_integral_value())
+        rem_deg = deg_d - Decimal(90) * Decimal(quads)
+        x = rem_deg * pi_d / Decimal(180)
+        x2 = x * x
+        c_val = Decimal(1)
+        s_val = x
+        tc = Decimal(1)
+        ts = x
+        k = 1
+        while True:
+            tc = -tc * x2 / Decimal((2 * k - 1) * (2 * k))
+            ts = -ts * x2 / Decimal((2 * k) * (2 * k + 1))
+            nc = c_val + tc
+            ns = s_val + ts
+            if nc == c_val and ns == s_val:
+                break
+            c_val = nc
+            s_val = ns
+            k += 1
+        q = quads % 4
+        if q == 0:
+            res = (c_val, s_val)
+        elif q == 1:
+            res = (-s_val, c_val)
+        elif q == 2:
+            res = (-c_val, -s_val)
+        else:
+            res = (s_val, -c_val)
+    return +res[0], +res[1]
+
+
+@functools.lru_cache(maxsize=64)
+def _exact_frame_decimal(az, el, roll):
+    ca, sa = _decimal_cos_sin(az)
+    ce, se = _decimal_cos_sin(el)
+    cr, sr = _decimal_cos_sin(roll)
+    u0 = (-sa, ca, +ca * 0)
+    v0 = (-ca * se, -sa * se, ce)
+    n = (ca * ce, sa * ce, se)
+    u = tuple(u0[i] * cr + v0[i] * sr for i in range(3))
+    v = tuple(v0[i] * cr - u0[i] * sr for i in range(3))
+    return u, v, n
+
+
+def _exact_slab_clip(x, dx, half, t_lo, t_hi):
+    if dx == 0:
+        if -half <= x <= half:
+            return t_lo, t_hi
+        return None
+    if dx > 0:
+        a = (-half - x) / dx
+        b = (half - x) / dx
+    else:
+        a = (half - x) / dx
+        b = (-half - x) / dx
+    lo = t_lo if a < t_lo else a
+    hi = t_hi if b > t_hi else b
+    return (lo, hi) if lo <= hi else None
+
+
+def _exact_first_hit_cardinal(plate, axes_int, a_w, b_w):
+    """Exact rational (Fraction) segment-vs-plate test for 90°-multiple orientations."""
+    from fractions import Fraction
+
+    F = Fraction
+    va = [F(float(a_w[i])) - F(float(plate.center[i])) for i in range(3)]
+    vb = [F(float(b_w[i])) - F(float(a_w[i])) for i in range(3)]
+    x = [sum(va[k] * int(axes_int[k, j]) for k in range(3)) for j in range(3)]
+    d = [sum(vb[k] * int(axes_int[k, j]) for k in range(3)) for j in range(3)]
+    half = F(float(plate.thickness)) / 2
+    outer = (F(float(plate.outer[0])), F(float(plate.outer[1])))
+    hole = (F(float(plate.hole[0])), F(float(plate.hole[1])))
+
+    def ellipse_eval_unscaled(u, v, rx, ry):
+        return ry * ry * u * u + rx * rx * v * v - rx * rx * ry * ry
+
+    def box_inside_open(u, v, rx, ry):
+        return -rx < u < rx and -ry < v < ry
+
+    # Zero-length segment.
+    if d[0] == 0 and d[1] == 0 and d[2] == 0:
+        if not (-half <= x[2] <= half):
+            return math.inf
+        if plate.outline == "box":
+            in_out = -outer[0] <= x[0] <= outer[0] and -outer[1] <= x[1] <= outer[1]
+        else:
+            in_out = ellipse_eval_unscaled(x[0], x[1], outer[0], outer[1]) <= 0
+        if not in_out:
+            return math.inf
+        if plate.opening != "solid":
+            if plate.opening == "box":
+                in_hole = box_inside_open(x[0], x[1], hole[0], hole[1])
+            else:
+                in_hole = ellipse_eval_unscaled(x[0], x[1], hole[0], hole[1]) < 0
+            if in_hole:
+                return math.inf
+        return 0.0
+
+    # Clip to axial slab and box outline with exact rationals.
+    iv = _exact_slab_clip(x[2], d[2], half, F(0), F(1))
+    if iv is None:
+        return math.inf
+    t_lo, t_hi = iv
+    if plate.outline == "box":
+        iv = _exact_slab_clip(x[0], d[0], outer[0], t_lo, t_hi)
+        if iv is None:
+            return math.inf
+        t_lo, t_hi = iv
+        iv = _exact_slab_clip(x[1], d[1], outer[1], t_lo, t_hi)
+        if iv is None:
+            return math.inf
+        t_lo, t_hi = iv
+        outer_exact_rational = True
+    else:
+        rx, ry = outer
+        qa = ry * ry * d[0] * d[0] + rx * rx * d[1] * d[1]
+        qb = ry * ry * x[0] * d[0] + rx * rx * x[1] * d[1]
+        qc = ellipse_eval_unscaled(x[0], x[1], rx, ry)
+        if qa == 0:
+            if qc > 0:
+                return math.inf
+            outer_exact_rational = True
+        else:
+            disc = qb * qb - qa * qc
+            if disc < 0:
+                return math.inf
+            f_lo = qa * t_lo * t_lo + 2 * qb * t_lo + qc
+            f_hi = qa * t_hi * t_hi + 2 * qb * t_hi + qc
+            if f_lo <= 0 and f_hi <= 0:
+                outer_exact_rational = True
+            else:
+                t_vert = -qb / qa
+                if (t_vert <= t_lo and f_lo > 0) or (t_vert >= t_hi and f_hi > 0):
+                    return math.inf
+                outer_exact_rational = False
+
+    if not outer_exact_rational:
+        return None
+
+    if plate.opening == "solid":
+        return float(min(F(1), max(F(0), t_lo)))
+
+    # Exact open-hole exclusion on [t_lo, t_hi].
+    if plate.opening == "box":
+        u_lo, v_lo = x[0] + t_lo * d[0], x[1] + t_lo * d[1]
+        if not box_inside_open(u_lo, v_lo, hole[0], hole[1]):
+            return float(min(F(1), max(F(0), t_lo)))
+        u_hi, v_hi = x[0] + t_hi * d[0], x[1] + t_hi * d[1]
+        if box_inside_open(u_hi, v_hi, hole[0], hole[1]):
+            return math.inf
+        exits = []
+        for idx, half_h in ((0, hole[0]), (1, hole[1])):
+            if d[idx] > 0:
+                exits.append((half_h - x[idx]) / d[idx])
+            elif d[idx] < 0:
+                exits.append((-half_h - x[idx]) / d[idx])
+        t_exit = min(exits)
+        t_hit = min(t_hi, max(t_lo, t_exit))
+        return float(min(F(1), max(F(0), t_hit)))
+
+    # Elliptical open hole: test f(t_lo) and f(t_hi) with ZERO square roots.
+    rx, ry = hole
+    qa = ry * ry * d[0] * d[0] + rx * rx * d[1] * d[1]
+    qb = ry * ry * x[0] * d[0] + rx * rx * x[1] * d[1]
+    qc = ellipse_eval_unscaled(x[0], x[1], rx, ry)
+    f_lo = qa * t_lo * t_lo + 2 * qb * t_lo + qc
+    if f_lo >= 0:
+        return float(min(F(1), max(F(0), t_lo)))
+    f_hi = qa * t_hi * t_hi + 2 * qb * t_hi + qc
+    if f_hi < 0:
+        return math.inf
+    return None
+
+
+def _exact_first_hit_decimal(plate, a_w, b_w):
+    """High-precision Decimal fallback for ambiguous rotated or elliptical-root rays."""
+    from decimal import Decimal, localcontext
+
+    D = Decimal
+    with localcontext() as ctx:
+        ctx.prec = _INTERSECT_PREC
+        u_ax, v_ax, n_ax = _exact_frame_decimal(plate.az, plate.el, plate.roll)
+        axes = (u_ax, v_ax, n_ax)
+        va = tuple(D.from_float(float(a_w[i])) - D.from_float(float(plate.center[i])) for i in range(3))
+        vb = tuple(D.from_float(float(b_w[i])) - D.from_float(float(a_w[i])) for i in range(3))
+        x = tuple(sum(va[k] * axes[j][k] for k in range(3)) for j in range(3))
+        d = tuple(sum(vb[k] * axes[j][k] for k in range(3)) for j in range(3))
+        half = D.from_float(float(plate.thickness)) / D(2)
+        outer = (D.from_float(float(plate.outer[0])), D.from_float(float(plate.outer[1])))
+        hole = (D.from_float(float(plate.hole[0])), D.from_float(float(plate.hole[1])))
+
+        def ellipse_coeffs(rx, ry):
+            qa = ry * ry * d[0] * d[0] + rx * rx * d[1] * d[1]
+            qb = ry * ry * x[0] * d[0] + rx * rx * x[1] * d[1]
+            qc = ry * ry * x[0] * x[0] + rx * rx * x[1] * x[1] - rx * rx * ry * ry
+            return qa, qb, qc
+
+        def ellipse_interval(rx, ry):
+            qa, qb, qc = ellipse_coeffs(rx, ry)
+            if qa == 0:
+                return (D(0), D(1)) if qc <= 0 else None
+            disc = qb * qb - qa * qc
+            if disc < 0:
+                return None
+            root = disc.sqrt()
+            q = -qb - root if qb >= 0 else -qb + root
+            if q == 0:
+                return D(0), D(0)
+            r1 = q / qa
+            r2 = qc / q
+            return (r1, r2) if r1 <= r2 else (r2, r1)
+
+        def clip_shape(kind, size, t_lo, t_hi):
+            if kind == "box":
+                iv = _exact_slab_clip(x[0], d[0], size[0], t_lo, t_hi)
+                if iv is None:
+                    return None
+                return _exact_slab_clip(x[1], d[1], size[1], iv[0], iv[1])
+            iv = ellipse_interval(size[0], size[1])
+            if iv is None:
+                return None
+            lo = t_lo if iv[0] < t_lo else iv[0]
+            hi = t_hi if iv[1] > t_hi else iv[1]
+            return (lo, hi) if lo <= hi else None
+
+        if d[0] == 0 and d[1] == 0 and d[2] == 0:
+            if not (-half <= x[2] <= half):
+                return math.inf
+            if clip_shape(plate.outline, outer, D(0), D(1)) is None:
+                return math.inf
+            if plate.opening != "solid":
+                if plate.opening == "box":
+                    if -hole[0] < x[0] < hole[0] and -hole[1] < x[1] < hole[1]:
+                        return math.inf
+                else:
+                    _, _, qc = ellipse_coeffs(hole[0], hole[1])
+                    if qc < 0:
+                        return math.inf
+            return 0.0
+
+        iv = _exact_slab_clip(x[2], d[2], half, D(0), D(1))
+        if iv is None:
+            return math.inf
+        iv = clip_shape(plate.outline, outer, iv[0], iv[1])
+        if iv is None:
+            return math.inf
+        t_lo, t_hi = iv
+        if plate.opening == "solid":
+            return float(min(D(1), max(D(0), t_lo)))
+
+        if plate.opening == "box":
+            u_lo, v_lo = x[0] + t_lo * d[0], x[1] + t_lo * d[1]
+            if not (-hole[0] < u_lo < hole[0] and -hole[1] < v_lo < hole[1]):
+                return float(min(D(1), max(D(0), t_lo)))
+            u_hi, v_hi = x[0] + t_hi * d[0], x[1] + t_hi * d[1]
+            if -hole[0] < u_hi < hole[0] and -hole[1] < v_hi < hole[1]:
+                return math.inf
+            iv_h = clip_shape("box", hole, t_lo, t_hi)
+            if iv_h is None or iv_h[1] > t_hi:
+                return math.inf
+            return float(min(D(1), max(D(0), iv_h[1])))
+
+        qa, qb, qc = ellipse_coeffs(hole[0], hole[1])
+        f_lo = qa * t_lo * t_lo + D(2) * qb * t_lo + qc
+        if f_lo >= 0:
+            return float(min(D(1), max(D(0), t_lo)))
+        f_hi = qa * t_hi * t_hi + D(2) * qb * t_hi + qc
+        if f_hi < 0:
+            return math.inf
+        iv_h = ellipse_interval(hole[0], hole[1])
+        if iv_h is None:
+            return float(min(D(1), max(D(0), t_lo)))
+        t_hit = min(t_hi, max(t_lo, iv_h[1]))
+        return float(min(D(1), max(D(0), t_hit)))
+
+
+def _exact_first_hit(plate, cardinal, a_w, b_w):
+    if cardinal is not None:
+        res = _exact_first_hit_cardinal(plate, cardinal, a_w, b_w)
+        if res is not None:
+            return res
+    return _exact_first_hit_decimal(plate, a_w, b_w)
+
+
+def _close_finite(a, b, ea, eb):
+    """True where both a and b are finite and |a - b| <= 4 * (ea + eb) (no inf-inf warnings)."""
+    ok = np.isfinite(a) & np.isfinite(b)
+    if not np.any(ok):
+        return np.zeros(a.shape, dtype=bool)
+    out = np.zeros(a.shape, dtype=bool)
+    out[ok] = np.abs(a[ok] - b[ok]) <= 4.0 * (ea[ok] + eb[ok])
+    return out
+
+
+def _slab_with_err(x, dx, half, err_x, err_dx):
+    """Vectorized slab clip returning (lo, hi, err_lo, err_hi, ambig)."""
+    eps = np.finfo(float).eps
+    parallel = np.abs(dx) <= np.maximum(1e-30, 16.0 * err_dx)
+    denom = np.where(parallel, 1.0, dx)
+    t1 = (-half - x) / denom
+    t2 = (half - x) / denom
+    lo = np.minimum(t1, t2)
+    hi = np.maximum(t1, t2)
+    abs_d = np.maximum(np.abs(dx), 1e-30)
+    e1 = (err_x + np.abs(t1) * err_dx + 8.0 * eps * (half + np.abs(x))) / abs_d + 8.0 * eps * (1.0 + np.abs(t1))
+    e2 = (err_x + np.abs(t2) * err_dx + 8.0 * eps * (half + np.abs(x))) / abs_d + 8.0 * eps * (1.0 + np.abs(t2))
+    swap = t1 > t2
+    err_lo = np.where(swap, e2, e1)
+    err_hi = np.where(swap, e1, e2)
+    par_pad = err_x + err_dx + 8.0 * eps * (half + np.abs(x))
+    par_in = np.abs(x) < half - par_pad
+    par_out = np.abs(x) > half + par_pad
+    ambig = parallel & ~(par_in | par_out)
+    lo = np.where(parallel, np.where(par_in, -np.inf, np.inf), lo)
+    hi = np.where(parallel, np.where(par_in, np.inf, -np.inf), hi)
+    err_lo = np.where(parallel, 0.0, err_lo)
+    err_hi = np.where(parallel, 0.0, err_hi)
+    ambig = ambig | (~parallel & _close_finite(hi, lo, err_hi, err_lo))
+    return lo, hi, err_lo, err_hi, ambig
+
+
+def _extent_with_err(x, d, kind, size, err_x, err_d):
+    """Vectorized footprint clip returning (lo, hi, err_lo, err_hi, ambig)."""
+    eps = np.finfo(float).eps
+    if kind == "box":
+        a, b, ea, eb, amb0 = _slab_with_err(x[:, 0], d[:, 0], size[0], err_x[:, 0], err_d[:, 0])
+        c, e, ec, ee, amb1 = _slab_with_err(x[:, 1], d[:, 1], size[1], err_x[:, 1], err_d[:, 1])
+        lo = np.maximum(a, c)
+        hi = np.minimum(b, e)
+        err_lo = np.where(a >= c, ea, ec)
+        err_hi = np.where(b <= e, eb, ee)
+        ambig = amb0 | amb1 | _close_finite(a, c, ea, ec) | _close_finite(b, e, eb, ee)
+        return lo, hi, err_lo, err_hi, ambig
+
+    s0, s1 = float(size[0]), float(size[1])
+    x0, x1 = x[:, 0] / s0, x[:, 1] / s1
+    d0, d1 = d[:, 0] / s0, d[:, 1] / s1
+    ex0 = err_x[:, 0] / s0 + 4.0 * eps * np.abs(x0)
+    ex1 = err_x[:, 1] / s1 + 4.0 * eps * np.abs(x1)
+    ed0 = err_d[:, 0] / s0 + 4.0 * eps * np.abs(d0)
+    ed1 = err_d[:, 1] / s1 + 4.0 * eps * np.abs(d1)
+
+    a = d0 * d0 + d1 * d1
+    b = x0 * d0 + x1 * d1
+    c = x0 * x0 + x1 * x1 - 1.0
+    cross = x0 * d1 - x1 * d0
+    disc = a - cross * cross
+
+    cross_mag = np.abs(x0 * d1) + np.abs(x1 * d0)
+    err_cross = (
+        np.abs(x0) * ed1
+        + ex0 * np.abs(d1)
+        + np.abs(x1) * ed0
+        + ex1 * np.abs(d0)
+        + 16.0 * eps * cross_mag
+    )
+    err_a = 2.0 * (np.abs(d0) * ed0 + np.abs(d1) * ed1) + 16.0 * eps * a
+    err_disc = (
+        err_a
+        + 2.0 * np.abs(cross) * err_cross
+        + err_cross * err_cross
+        + 32.0 * eps * (a + cross * cross)
+    )
+    err_c = 2.0 * (np.abs(x0) * ex0 + np.abs(x1) * ex1) + 16.0 * eps * (1.0 + x0 * x0 + x1 * x1)
+
+    parallel = a <= np.maximum(1e-28, 16.0 * err_a)
+    denom = np.where(parallel, 1.0, a)
+    root = np.sqrt(np.maximum(0.0, disc))
+    # Citardauq stable quadratic roots avoid cancellation when |c| is small.
+    q = np.where(b >= 0.0, -b - root, -b + root)
+    q_safe = np.where(q == 0.0, 1.0, q)
+    r1 = q / denom
+    r2 = np.where(q == 0.0, r1, c / q_safe)
+    lo = np.minimum(r1, r2)
+    hi = np.maximum(r1, r2)
+    miss = (~parallel) & (disc < 0.0)
+    lo = np.where(miss, np.inf, lo)
+    hi = np.where(miss, -np.inf, hi)
+
+    amb_disc = (~parallel) & (np.abs(disc) <= 4.0 * err_disc)
+    par_in = c < -4.0 * err_c
+    par_out = c > 4.0 * err_c
+    amb_par = parallel & ~(par_in | par_out)
+    lo = np.where(parallel, np.where(par_in, -np.inf, np.inf), lo)
+    hi = np.where(parallel, np.where(par_in, np.inf, -np.inf), hi)
+
+    err_root_t = np.where(
+        parallel | miss,
+        0.0,
+        (
+            err_disc / np.maximum(2.0 * root, 1e-30)
+            + np.abs(x0) * ed0
+            + np.abs(x1) * ed1
+            + ex0 * np.abs(d0)
+            + ex1 * np.abs(d1)
+        )
+        / denom
+        + 16.0 * eps * (1.0 + np.maximum(np.abs(lo), np.abs(hi))),
+    )
+    ambig = amb_disc | amb_par
+    err_root_t = np.where(np.isfinite(err_root_t), err_root_t, np.inf)
+    return lo, hi, err_root_t, err_root_t, ambig
+
+
 def first_hit(plate, starts, ends):
-    """Fraction to first contact with material, inf for every clear segment."""
+    """Fraction in [0, 1] to first contact with material, inf for every clear segment.
+
+    Material includes the finite outer boundary and bore rim; open hole interiors
+    and segment-exterior points do not count. Both segment endpoints are included,
+    starting inside material returns 0.0, and tangencies count as contact. Uses a
+    fast vectorized binary64 path and resolves numerically ambiguous rays with
+    exact Fraction / high-precision Decimal arithmetic.
+    """
     a, b = np.broadcast_arrays(
         np.atleast_2d(starts).astype(float), np.atleast_2d(ends).astype(float)
     )
@@ -362,24 +839,91 @@ def first_hit(plate, starts, ends):
         or not (np.isfinite(a).all() and np.isfinite(b).all())
     ):
         raise ValueError("Expected finite 3D segments.")
-    x, d = (a - plate.center) @ plate.axes, (b - a) @ plate.axes
-    lo, hi = _slab(x[:, 2], d[:, 2], plate.thickness / 2)
-    u, v = _extent(x, d, plate.outline, plate.outer)
-    lo = np.maximum(0.0, np.maximum(lo, u))
-    hi = np.minimum(1.0, np.minimum(hi, v))
+    n = len(a)
+    if n == 0:
+        return np.empty(0, dtype=float)
+
+    eps = np.finfo(float).eps
+    center = np.asarray(plate.center, dtype=float)
+    cardinal = _cardinal_axes(plate.az, plate.el, plate.roll)
+    axes = cardinal if cardinal is not None else plate.axes
+    va = a - center
+    delta_w = b - a
+    x = va @ axes
+    d = delta_w @ axes
+
+    abs_axes = np.abs(axes)
+    d_va = 2.0 * eps * (np.abs(a) + np.abs(center))
+    d_dw = 2.0 * eps * (np.abs(a) + np.abs(b))
+    if cardinal is not None:
+        err_x = d_va @ abs_axes
+        err_d = d_dw @ abs_axes
+    else:
+        err_x = d_va @ abs_axes + 16.0 * eps * np.sum(np.abs(va), axis=1, keepdims=True)
+        err_d = d_dw @ abs_axes + 16.0 * eps * np.sum(np.abs(delta_w), axis=1, keepdims=True)
+
+    half_t = plate.thickness / 2.0
+    t0, t1, et0, et1, amb_s = _slab_with_err(x[:, 2], d[:, 2], half_t, err_x[:, 2], err_d[:, 2])
+    u0, u1, eu0, eu1, amb_o = _extent_with_err(x, d, plate.outline, plate.outer, err_x, err_d)
+
+    lo = np.maximum(0.0, np.maximum(t0, u0))
+    hi = np.minimum(1.0, np.minimum(t1, u1))
+    elo = np.where(t0 >= u0, et0, eu0)
+    elo = np.where((lo == 0.0) & (t0 < 0.0) & (u0 < 0.0), 0.0, elo)
+    ehi = np.where(t1 <= u1, et1, eu1)
+    ehi = np.where((hi == 1.0) & (t1 > 1.0) & (u1 > 1.0), 0.0, ehi)
+
+    zeros = np.zeros(n, dtype=float)
+    ones = np.ones(n, dtype=float)
+    ambig = amb_s | amb_o
+    ambig = ambig | (np.sum(np.abs(delta_w), axis=1) == 0.0)
+    ambig = ambig | _close_finite(hi, lo, ehi, elo)
+    ambig = ambig | _close_finite(t0, u0, et0, eu0) | _close_finite(t1, u1, et1, eu1)
+    ambig = ambig | _close_finite(t0, zeros, et0, zeros) | _close_finite(t0, ones, et0, zeros)
+    ambig = ambig | _close_finite(t1, zeros, et1, zeros) | _close_finite(t1, ones, et1, zeros)
+    ambig = ambig | _close_finite(u0, zeros, eu0, zeros) | _close_finite(u0, ones, eu0, zeros)
+    ambig = ambig | _close_finite(u1, zeros, eu1, zeros) | _close_finite(u1, ones, eu1, zeros)
+
     hit = np.where(lo <= hi, lo, np.inf)
     if plate.opening != "solid":
-        start, end = _extent(x, d, plate.opening, plate.hole)
-        # Rays on the bore rim see material, including ones parallel to the side.
-        p = (x[:, :2] + lo.clip(0, 1)[:, None] * d[:, :2]) / plate.hole
-        inside = (
-            np.max(abs(p), axis=1)
-            if plate.opening == "box"
-            else np.linalg.norm(p, axis=1)
-        ) < 1.0 - 1e-12
-        hit = np.where(
-            (lo <= hi) & inside & (lo > start), np.where(end <= hi, end, np.inf), hit
-        )
+        h0, h1, eh0, eh1, amb_h = _extent_with_err(x, d, plate.opening, plate.hole, err_x, err_d)
+        lo_c = np.clip(lo, 0.0, 1.0)
+        hi_c = np.clip(hi, 0.0, 1.0)
+        hs = np.asarray(plate.hole, dtype=float)
+
+        def hole_norm_and_err(tv, etv):
+            uv = (x[:, :2] + tv[:, None] * d[:, :2]) / hs
+            e_uv = (
+                err_x[:, :2]
+                + tv[:, None] * err_d[:, :2]
+                + etv[:, None] * np.abs(d[:, :2])
+                + 8.0 * eps * (np.abs(x[:, :2]) + tv[:, None] * np.abs(d[:, :2]))
+            ) / hs
+            if plate.opening == "box":
+                nrm = np.max(np.abs(uv), axis=1)
+                enrm = np.max(e_uv, axis=1) + 8.0 * eps * nrm
+            else:
+                nrm = np.hypot(uv[:, 0], uv[:, 1])
+                enrm = np.hypot(e_uv[:, 0], e_uv[:, 1]) + 8.0 * eps * nrm
+            return nrm, enrm
+
+        n_lo, en_lo = hole_norm_and_err(lo_c, elo)
+        n_hi, en_hi = hole_norm_and_err(hi_c, ehi)
+        in_lo = n_lo < 1.0 - 4.0 * en_lo
+        out_lo = n_lo > 1.0 + 4.0 * en_lo
+        in_hi = n_hi < 1.0 - 4.0 * en_hi
+        out_hi = n_hi > 1.0 + 4.0 * en_hi
+
+        active = lo <= hi
+        amb_hole = active & (amb_h | (~(in_lo | out_lo)) | (in_lo & ~(in_hi | out_hi)))
+        amb_hole = amb_hole | (active & in_lo & out_hi & ((h1 < lo) | (h1 > hi)))
+        ambig = ambig | amb_hole
+        hit = np.where(active & in_lo, np.where(out_hi, np.clip(h1, lo, hi), np.inf), hit)
+
+    amb_idx = np.flatnonzero(ambig)
+    if amb_idx.size:
+        for i in amb_idx:
+            hit[i] = _exact_first_hit(plate, cardinal, a[i], b[i])
     return hit
 
 
