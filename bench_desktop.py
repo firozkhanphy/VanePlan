@@ -814,6 +814,14 @@ class Window(QMainWindow):
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             scene = read_scene(data)
+            if scene.baffles:
+                raise ValueError(
+                    f"This scene contains {len(scene.baffles)} parametric profile "
+                    f"baffle{'s' if len(scene.baffles) != 1 else ''}, which the "
+                    "desktop editor and 3D viewport do not support yet. "
+                    "Use the headless engine (bench.py / baffle_profile.py) to inspect "
+                    "and analyse this scene."
+                )
             if "design" in data:
                 QMessageBox.information(
                     self,

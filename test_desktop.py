@@ -127,6 +127,113 @@ class Desktop(unittest.TestCase):
                 w.open()
             self.assertEqual(w.scene.json(), scene.read_text())
 
+    def test_reject_profile_baffles_preserves_state(self):
+        from dataclasses import replace
+        from baffle_profile import AxisymmetricProfile, ProfileBaffle
+        from bench import demo, SCHEMA_PROFILES
+
+        w = self.w
+        with TemporaryDirectory() as tmp:
+            valid_path = Path(tmp) / "valid.json"
+            valid_path.write_text(w.scene.json(), encoding="utf-8")
+            with patch.object(
+                self.ui.QFileDialog, "getOpenFileName", return_value=(str(valid_path), "")
+            ):
+                w.open()
+            w.scan()
+            idle(w)
+
+            # Create unsaved change and undo history on the currently loaded scene.
+            d = self.ui.Editor(w, w.scene, "plates", 0, w.scene.plates[0])
+            d.controls["az"].setText("28")
+            d.accept()
+            w.commit(d.new, "plates", 0)
+            idle(w)
+
+            snap_scene = w.scene.json()
+            snap_saved = w.saved
+            snap_file = w.file
+            snap_dirty = w.dirty()
+            snap_history = list(w.history)
+            snap_results = w.results
+            snap_rows = list(w.rows)
+            self.assertTrue(snap_dirty)
+            self.assertTrue(snap_history)
+            self.assertIsNotNone(snap_results)
+
+            # Exact acceptance reproduction: bench/2 scene containing one ProfileBaffle.
+            hidden = replace(
+                demo(),
+                plates=(),
+                baffles=(
+                    ProfileBaffle(
+                        "Hidden", (118, 0, 0), AxisymmetricProfile(40, ((-2, 0.5), (2, 0.5)))
+                    ),
+                ),
+            )
+            bad_path = Path(tmp) / "profile_baffle.json"
+            bad_path.write_text(hidden.json(), encoding="utf-8")
+            with (
+                patch.object(self.ui.QFileDialog, "getOpenFileName", return_value=(str(bad_path), "")),
+                patch.object(w, "warn") as warn_mock,
+            ):
+                w.open()
+
+            warn_mock.assert_called_once()
+            msg = str(warn_mock.call_args.args[0]).lower()
+            self.assertIn("profile baffle", msg)
+            self.assertIn("headless", msg)
+            self.assertEqual(w.scene.json(), snap_scene)
+            self.assertEqual(w.saved, snap_saved)
+            self.assertEqual(w.file, snap_file)
+            self.assertEqual(w.dirty(), snap_dirty)
+            self.assertEqual(w.history, snap_history)
+            self.assertIs(w.results, snap_results)
+            self.assertEqual(w.rows, snap_rows)
+
+            # Empty bench/2 scene (no profile baffles) still opens cleanly.
+            empty_v2 = json.loads(valid_path.read_text(encoding="utf-8"))
+            empty_v2["schema"] = SCHEMA_PROFILES
+            empty_v2["baffles"] = []
+            empty_v2_path = Path(tmp) / "empty_v2.json"
+            empty_v2_path.write_text(json.dumps(empty_v2), encoding="utf-8")
+            w.saved = w.scene.json()
+            with patch.object(
+                self.ui.QFileDialog, "getOpenFileName", return_value=(str(empty_v2_path), "")
+            ):
+                w.open()
+            self.assertEqual(w.file, empty_v2_path)
+            self.assertFalse(w.scene.baffles)
+
+            # Legacy v0.2 tube import continues working.
+            tube_path = Path(tmp) / "tube.json"
+            tube_data = {
+                "design": {
+                    "length": 320.0,
+                    "radius": 25.0,
+                    "thickness": 2.0,
+                    "waist": 1.15,
+                    "waist_z": 95.0,
+                    "wavelength_nm": 1064.0,
+                    "clip_ppm": 1.0,
+                    "offset": 0.2,
+                    "pointing_mrad": 0.45,
+                    "reserve": 0.15,
+                    "pivot_z": 0.0,
+                },
+                "layout": [[120.0, 10.0]],
+            }
+            tube_path.write_text(json.dumps(tube_data), encoding="utf-8")
+            with (
+                patch.object(self.ui.QFileDialog, "getOpenFileName", return_value=(str(tube_path), "")),
+                patch.object(self.ui.QMessageBox, "information") as info_mock,
+            ):
+                w.open()
+            info_mock.assert_called_once()
+            self.assertIsNone(w.file)
+            self.assertEqual(len(w.scene.plates), 1)
+            self.assertFalse(w.scene.baffles)
+
 
 if __name__ == "__main__":
     unittest.main()
