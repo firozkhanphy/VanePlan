@@ -378,6 +378,16 @@ def _cardinal_axes(az, el, roll):
     return np.array([[u[i], v[i], n[i]] for i in range(3)], dtype=float)
 
 
+def _cardinal_normal(az, el):
+    """Exact integer unit normal (nx, ny, nz) when az and el are multiples of 90°, else None."""
+    ta, te = _cardinal_trig(az), _cardinal_trig(el)
+    if ta is None or te is None:
+        return None
+    ca, sa = ta
+    ce, se = te
+    return (ca * ce, sa * ce, se)
+
+
 @functools.lru_cache(maxsize=64)
 def _decimal_pi(prec):
     from decimal import Decimal, localcontext
@@ -594,21 +604,58 @@ def _exact_first_hit_cardinal(plate, axes_int, a_w, b_w):
 def _exact_first_hit_decimal(plate, a_w, b_w):
     """High-precision Decimal fallback for ambiguous rotated or elliptical-root rays."""
     from decimal import Decimal, localcontext
+    from fractions import Fraction
 
     D = Decimal
+    F = Fraction
+    n_int = _cardinal_normal(plate.az, plate.el)
+
+    def cross3(p, q):
+        return (
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        )
+
+    def dot3(p, q):
+        return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+
+    def circle_frac_eval(va_f, vb_f, r_val, t_frac):
+        ca_f = cross3(n_int, va_f)
+        cb_f = cross3(n_int, vb_f)
+        rf = F(float(r_val))
+        pt = (
+            ca_f[0] + t_frac * cb_f[0],
+            ca_f[1] + t_frac * cb_f[1],
+            ca_f[2] + t_frac * cb_f[2],
+        )
+        return dot3(pt, pt) - rf * rf
+
     with localcontext() as ctx:
         ctx.prec = _INTERSECT_PREC
         u_ax, v_ax, n_ax = _exact_frame_decimal(plate.az, plate.el, plate.roll)
+        if n_int is not None:
+            n_ax = (D(n_int[0]), D(n_int[1]), D(n_int[2]))
         axes = (u_ax, v_ax, n_ax)
         va = tuple(D.from_float(float(a_w[i])) - D.from_float(float(plate.center[i])) for i in range(3))
         vb = tuple(D.from_float(float(b_w[i])) - D.from_float(float(a_w[i])) for i in range(3))
-        x = tuple(sum(va[k] * axes[j][k] for k in range(3)) for j in range(3))
-        d = tuple(sum(vb[k] * axes[j][k] for k in range(3)) for j in range(3))
+        x = tuple(dot3(va, axes[j]) for j in range(3))
+        d = tuple(dot3(vb, axes[j]) for j in range(3))
         half = D.from_float(float(plate.thickness)) / D(2)
         outer = (D.from_float(float(plate.outer[0])), D.from_float(float(plate.outer[1])))
         hole = (D.from_float(float(plate.hole[0])), D.from_float(float(plate.hole[1])))
 
         def ellipse_coeffs(rx, ry):
+            if rx == ry:
+                # Circular cross-sections depend only on n_ax, not roll, avoiding
+                # cos(roll)^2 + sin(roll)^2 rounding bias on bore/outer walls.
+                ca = cross3(n_ax, va)
+                cb = cross3(n_ax, vb)
+                n2 = dot3(n_ax, n_ax)
+                qa = dot3(cb, cb)
+                qb = dot3(ca, cb)
+                qc = dot3(ca, ca) - rx * rx * n2
+                return qa, qb, qc
             qa = ry * ry * d[0] * d[0] + rx * rx * d[1] * d[1]
             qb = ry * ry * x[0] * d[0] + rx * rx * x[1] * d[1]
             qc = ry * ry * x[0] * x[0] + rx * rx * x[1] * x[1] - rx * rx * ry * ry
@@ -618,7 +665,13 @@ def _exact_first_hit_decimal(plate, a_w, b_w):
             qa, qb, qc = ellipse_coeffs(rx, ry)
             if qa == 0:
                 return (D(0), D(1)) if qc <= 0 else None
-            disc = qb * qb - qa * qc
+            if rx == ry:
+                ca = cross3(n_ax, va)
+                cb = cross3(n_ax, vb)
+                cab = cross3(ca, cb)
+                disc = qa * rx * rx * dot3(n_ax, n_ax) - dot3(cab, cab)
+            else:
+                disc = qb * qb - qa * qc
             if disc < 0:
                 return None
             root = disc.sqrt()
@@ -642,7 +695,7 @@ def _exact_first_hit_decimal(plate, a_w, b_w):
             hi = t_hi if iv[1] > t_hi else iv[1]
             return (lo, hi) if lo <= hi else None
 
-        if d[0] == 0 and d[1] == 0 and d[2] == 0:
+        if vb[0] == 0 and vb[1] == 0 and vb[2] == 0:
             if not (-half <= x[2] <= half):
                 return math.inf
             if clip_shape(plate.outline, outer, D(0), D(1)) is None:
@@ -679,13 +732,55 @@ def _exact_first_hit_decimal(plate, a_w, b_w):
                 return math.inf
             return float(min(D(1), max(D(0), iv_h[1])))
 
+        # For cardinal normals and circular holes, avoid Decimal rounding of repeating
+        # slab fractions (e.g. 1/3, 2/3) when an endpoint is slab-limited.
+        f_lo_sign = None
+        f_hi_sign = None
+        slab_f = None
+        if n_int is not None and plate.hole[0] == plate.hole[1]:
+            va_f = tuple(F(float(a_w[i])) - F(float(plate.center[i])) for i in range(3))
+            vb_f = tuple(F(float(b_w[i])) - F(float(a_w[i])) for i in range(3))
+            slab_f = _exact_slab_clip(
+                dot3(va_f, n_int), dot3(vb_f, n_int), F(float(plate.thickness)) / 2, F(0), F(1)
+            )
+            if slab_f is None:
+                return math.inf
+
+            def strictly_in_outer(t_frac):
+                if plate.outline == "ellipse" and plate.outer[0] == plate.outer[1]:
+                    return circle_frac_eval(va_f, vb_f, plate.outer[0], t_frac) < 0
+                t_d = D(t_frac.numerator) / D(t_frac.denominator)
+                if plate.outline == "box":
+                    tol = D("1e-80")
+                    return (
+                        abs(x[0] + t_d * d[0]) < outer[0] * (D(1) - tol)
+                        and abs(x[1] + t_d * d[1]) < outer[1] * (D(1) - tol)
+                    )
+                qa_o, qb_o, qc_o = ellipse_coeffs(outer[0], outer[1])
+                f_o = qa_o * t_d * t_d + D(2) * qb_o * t_d + qc_o
+                scale_o = abs(qa_o * t_d * t_d) + abs(D(2) * qb_o * t_d) + abs(qc_o) + D(1)
+                return f_o < -D("1e-80") * scale_o
+
+            if strictly_in_outer(slab_f[0]):
+                f_lo_sign = circle_frac_eval(va_f, vb_f, plate.hole[0], slab_f[0])
+                if f_lo_sign >= 0:
+                    return float(slab_f[0])
+            if strictly_in_outer(slab_f[1]):
+                f_hi_sign = circle_frac_eval(va_f, vb_f, plate.hole[0], slab_f[1])
+                if f_hi_sign < 0:
+                    return math.inf
+                if f_hi_sign == 0:
+                    return float(slab_f[1])
+
         qa, qb, qc = ellipse_coeffs(hole[0], hole[1])
-        f_lo = qa * t_lo * t_lo + D(2) * qb * t_lo + qc
-        if f_lo >= 0:
-            return float(min(D(1), max(D(0), t_lo)))
-        f_hi = qa * t_hi * t_hi + D(2) * qb * t_hi + qc
-        if f_hi < 0:
-            return math.inf
+        if f_lo_sign is None:
+            f_lo = qa * t_lo * t_lo + D(2) * qb * t_lo + qc
+            if f_lo >= 0:
+                return float(min(D(1), max(D(0), t_lo)))
+        if f_hi_sign is None:
+            f_hi = qa * t_hi * t_hi + D(2) * qb * t_hi + qc
+            if f_hi < 0:
+                return math.inf
         iv_h = ellipse_interval(hole[0], hole[1])
         if iv_h is None:
             return float(min(D(1), max(D(0), t_lo)))
@@ -726,15 +821,19 @@ def _slab_with_err(x, dx, half, err_x, err_dx):
     swap = t1 > t2
     err_lo = np.where(swap, e2, e1)
     err_hi = np.where(swap, e1, e2)
-    par_pad = err_x + err_dx + 8.0 * eps * (half + np.abs(x))
-    par_in = np.abs(x) < half - par_pad
-    par_out = np.abs(x) > half + par_pad
+    par_pad = err_x + err_dx + 8.0 * eps * (half + np.abs(x) + np.abs(dx))
+    x_end = x + dx
+    seg_lo = np.minimum(x, x_end) - par_pad
+    seg_hi = np.maximum(x, x_end) + par_pad
+    par_in = (seg_lo > -half) & (seg_hi < half)
+    par_out = (seg_lo > half) | (seg_hi < -half)
     ambig = parallel & ~(par_in | par_out)
     lo = np.where(parallel, np.where(par_in, -np.inf, np.inf), lo)
     hi = np.where(parallel, np.where(par_in, np.inf, -np.inf), hi)
     err_lo = np.where(parallel, 0.0, err_lo)
     err_hi = np.where(parallel, 0.0, err_hi)
-    ambig = ambig | (~parallel & _close_finite(hi, lo, err_hi, err_lo))
+    if half > 0.0:
+        ambig = ambig | (~parallel & _close_finite(hi, lo, err_hi, err_lo))
     return lo, hi, err_lo, err_hi, ambig
 
 
@@ -774,6 +873,13 @@ def _extent_with_err(x, d, kind, size, err_x, err_d):
         + 16.0 * eps * cross_mag
     )
     err_a = 2.0 * (np.abs(d0) * ed0 + np.abs(d1) * ed1) + 16.0 * eps * a
+    err_b = (
+        np.abs(x0) * ed0
+        + ex0 * np.abs(d0)
+        + np.abs(x1) * ed1
+        + ex1 * np.abs(d1)
+        + 8.0 * eps * (np.abs(x0 * d0) + np.abs(x1 * d1))
+    )
     err_disc = (
         err_a
         + 2.0 * np.abs(cross) * err_cross
@@ -797,8 +903,9 @@ def _extent_with_err(x, d, kind, size, err_x, err_d):
     hi = np.where(miss, -np.inf, hi)
 
     amb_disc = (~parallel) & (np.abs(disc) <= 4.0 * err_disc)
-    par_in = c < -4.0 * err_c
-    par_out = c > 4.0 * err_c
+    f_span = (a + err_a) + 2.0 * (np.abs(b) + err_b) + 4.0 * err_c
+    par_in = c < -f_span
+    par_out = c > f_span
     amb_par = parallel & ~(par_in | par_out)
     lo = np.where(parallel, np.where(par_in, -np.inf, np.inf), lo)
     hi = np.where(parallel, np.where(par_in, np.inf, -np.inf), hi)
@@ -862,63 +969,91 @@ def first_hit(plate, starts, ends):
         err_x = d_va @ abs_axes + 16.0 * eps * np.sum(np.abs(va), axis=1, keepdims=True)
         err_d = d_dw @ abs_axes + 16.0 * eps * np.sum(np.abs(delta_w), axis=1, keepdims=True)
 
+    def norm_and_err(tv, etv, kind, size):
+        sz = np.asarray(size, dtype=float)
+        uv = (x[:, :2] + tv[:, None] * d[:, :2]) / sz
+        e_uv = (
+            err_x[:, :2]
+            + tv[:, None] * err_d[:, :2]
+            + etv[:, None] * np.abs(d[:, :2])
+            + 8.0 * eps * (np.abs(x[:, :2]) + tv[:, None] * np.abs(d[:, :2]))
+        ) / sz
+        if kind == "box":
+            nrm = np.max(np.abs(uv), axis=1)
+            enrm = np.max(e_uv, axis=1) + 8.0 * eps * nrm
+        else:
+            nrm = np.hypot(uv[:, 0], uv[:, 1])
+            enrm = np.hypot(e_uv[:, 0], e_uv[:, 1]) + 8.0 * eps * nrm
+        return nrm, enrm
+
     half_t = plate.thickness / 2.0
-    t0, t1, et0, et1, amb_s = _slab_with_err(x[:, 2], d[:, 2], half_t, err_x[:, 2], err_d[:, 2])
-    u0, u1, eu0, eu1, amb_o = _extent_with_err(x, d, plate.outline, plate.outer, err_x, err_d)
-
-    lo = np.maximum(0.0, np.maximum(t0, u0))
-    hi = np.minimum(1.0, np.minimum(t1, u1))
-    elo = np.where(t0 >= u0, et0, eu0)
-    elo = np.where((lo == 0.0) & (t0 < 0.0) & (u0 < 0.0), 0.0, elo)
-    ehi = np.where(t1 <= u1, et1, eu1)
-    ehi = np.where((hi == 1.0) & (t1 > 1.0) & (u1 > 1.0), 0.0, ehi)
-
     zeros = np.zeros(n, dtype=float)
     ones = np.ones(n, dtype=float)
-    ambig = amb_s | amb_o
-    ambig = ambig | (np.sum(np.abs(delta_w), axis=1) == 0.0)
-    ambig = ambig | _close_finite(hi, lo, ehi, elo)
-    ambig = ambig | _close_finite(t0, u0, et0, eu0) | _close_finite(t1, u1, et1, eu1)
-    ambig = ambig | _close_finite(t0, zeros, et0, zeros) | _close_finite(t0, ones, et0, zeros)
-    ambig = ambig | _close_finite(t1, zeros, et1, zeros) | _close_finite(t1, ones, et1, zeros)
-    ambig = ambig | _close_finite(u0, zeros, eu0, zeros) | _close_finite(u0, ones, eu0, zeros)
-    ambig = ambig | _close_finite(u1, zeros, eu1, zeros) | _close_finite(u1, ones, eu1, zeros)
+    t0, t1, et0, et1, amb_s = _slab_with_err(x[:, 2], d[:, 2], half_t, err_x[:, 2], err_d[:, 2])
 
-    hit = np.where(lo <= hi, lo, np.inf)
-    if plate.opening != "solid":
-        h0, h1, eh0, eh1, amb_h = _extent_with_err(x, d, plate.opening, plate.hole, err_x, err_d)
-        lo_c = np.clip(lo, 0.0, 1.0)
-        hi_c = np.clip(hi, 0.0, 1.0)
-        hs = np.asarray(plate.hole, dtype=float)
+    if half_t == 0.0:
+        # Zero-thickness plates meet non-parallel rays at a single plane crossing t0;
+        # avoid slab lo==hi degeneracy and unnecessary 2D quadratic root solves.
+        in_seg = (t0 >= 0.0) & (t0 <= 1.0)
+        ambig = amb_s | (np.sum(np.abs(delta_w), axis=1) == 0.0)
+        ambig = ambig | (
+            ~amb_s
+            & (_close_finite(t0, zeros, et0, zeros) | _close_finite(t0, ones, et0, zeros))
+        )
+        active = (~amb_s) & in_seg
+        t_c = np.where(active, t0, 0.0)
+        et_c = np.where(active, et0, 0.0)
+        n_out, en_out = norm_and_err(t_c, et_c, plate.outline, plate.outer)
+        in_out = n_out < 1.0 - 4.0 * en_out
+        miss_out = n_out > 1.0 + 4.0 * en_out
+        amb_out = active & ~(in_out | miss_out)
+        if plate.opening == "solid":
+            hit = np.where(active & in_out, t_c, np.inf)
+            ambig = ambig | amb_out
+        else:
+            n_h, en_h = norm_and_err(t_c, et_c, plate.opening, plate.hole)
+            in_h = n_h < 1.0 - 4.0 * en_h
+            out_h = n_h > 1.0 + 4.0 * en_h
+            amb_h = active & in_out & ~(in_h | out_h)
+            hit = np.where(active & in_out & out_h, t_c, np.inf)
+            ambig = ambig | amb_out | amb_h
+    else:
+        u0, u1, eu0, eu1, amb_o = _extent_with_err(x, d, plate.outline, plate.outer, err_x, err_d)
 
-        def hole_norm_and_err(tv, etv):
-            uv = (x[:, :2] + tv[:, None] * d[:, :2]) / hs
-            e_uv = (
-                err_x[:, :2]
-                + tv[:, None] * err_d[:, :2]
-                + etv[:, None] * np.abs(d[:, :2])
-                + 8.0 * eps * (np.abs(x[:, :2]) + tv[:, None] * np.abs(d[:, :2]))
-            ) / hs
-            if plate.opening == "box":
-                nrm = np.max(np.abs(uv), axis=1)
-                enrm = np.max(e_uv, axis=1) + 8.0 * eps * nrm
-            else:
-                nrm = np.hypot(uv[:, 0], uv[:, 1])
-                enrm = np.hypot(e_uv[:, 0], e_uv[:, 1]) + 8.0 * eps * nrm
-            return nrm, enrm
+        lo = np.maximum(0.0, np.maximum(t0, u0))
+        hi = np.minimum(1.0, np.minimum(t1, u1))
+        elo = np.where(t0 >= u0, et0, eu0)
+        elo = np.where((lo == 0.0) & (t0 < 0.0) & (u0 < 0.0), 0.0, elo)
+        ehi = np.where(t1 <= u1, et1, eu1)
+        ehi = np.where((hi == 1.0) & (t1 > 1.0) & (u1 > 1.0), 0.0, ehi)
 
-        n_lo, en_lo = hole_norm_and_err(lo_c, elo)
-        n_hi, en_hi = hole_norm_and_err(hi_c, ehi)
-        in_lo = n_lo < 1.0 - 4.0 * en_lo
-        out_lo = n_lo > 1.0 + 4.0 * en_lo
-        in_hi = n_hi < 1.0 - 4.0 * en_hi
-        out_hi = n_hi > 1.0 + 4.0 * en_hi
+        ambig = amb_s | amb_o
+        ambig = ambig | (np.sum(np.abs(delta_w), axis=1) == 0.0)
+        ambig = ambig | _close_finite(hi, lo, ehi, elo)
+        ambig = ambig | _close_finite(t0, u0, et0, eu0) | _close_finite(t1, u1, et1, eu1)
+        ambig = ambig | _close_finite(t0, zeros, et0, zeros) | _close_finite(t0, ones, et0, zeros)
+        ambig = ambig | _close_finite(t1, zeros, et1, zeros) | _close_finite(t1, ones, et1, zeros)
+        ambig = ambig | _close_finite(u0, zeros, eu0, zeros) | _close_finite(u0, ones, eu0, zeros)
+        ambig = ambig | _close_finite(u1, zeros, eu1, zeros) | _close_finite(u1, ones, eu1, zeros)
 
-        active = lo <= hi
-        amb_hole = active & (amb_h | (~(in_lo | out_lo)) | (in_lo & ~(in_hi | out_hi)))
-        amb_hole = amb_hole | (active & in_lo & out_hi & ((h1 < lo) | (h1 > hi)))
-        ambig = ambig | amb_hole
-        hit = np.where(active & in_lo, np.where(out_hi, np.clip(h1, lo, hi), np.inf), hit)
+        hit = np.where(lo <= hi, lo, np.inf)
+        if plate.opening != "solid":
+            h0, h1, eh0, eh1, amb_h = _extent_with_err(x, d, plate.opening, plate.hole, err_x, err_d)
+            lo_c = np.clip(lo, 0.0, 1.0)
+            hi_c = np.clip(hi, 0.0, 1.0)
+
+            n_lo, en_lo = norm_and_err(lo_c, elo, plate.opening, plate.hole)
+            n_hi, en_hi = norm_and_err(hi_c, ehi, plate.opening, plate.hole)
+            in_lo = n_lo < 1.0 - 4.0 * en_lo
+            out_lo = n_lo > 1.0 + 4.0 * en_lo
+            in_hi = n_hi < 1.0 - 4.0 * en_hi
+            out_hi = n_hi > 1.0 + 4.0 * en_hi
+
+            active = lo <= hi
+            amb_hole = active & (amb_h | (~(in_lo | out_lo)) | (in_lo & ~(in_hi | out_hi)))
+            amb_hole = amb_hole | (active & in_lo & out_hi & ((h1 < lo) | (h1 > hi)))
+            ambig = ambig | amb_hole
+            hit = np.where(active & in_lo, np.where(out_hi, np.clip(h1, lo, hi), np.inf), hit)
 
     amb_idx = np.flatnonzero(ambig)
     if amb_idx.size:

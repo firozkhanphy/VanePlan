@@ -135,12 +135,19 @@ class FiniteSegmentIntersections(unittest.TestCase):
 
     def test_near_parallel_entry_and_citardauq_stability(self):
         # Near-parallel ray entering front face x = 1 from outside and crossing at t = 0.8.
-        h = 2.0**-20
-        a, b = (1.0 + h, -1.0, 0.0), (1.0 - h / 4.0, 1.0, 0.0)
-        self.assertAlmostEqual(first_hit(self.p_solid, a, b)[0], 0.8, places=12)
-        self.assertEqual(first_hit(self.p_solid, b, a)[0], 0.0)
+        p_unit = Plate("P", (0, 0, 0), opening="solid", outer=(2, 2), thickness=2)
+        for pwr in (20, 47, 50):
+            h = 2.0**-pwr
+            a, b = (1.0 + h, -1.0, 0.0), (1.0 - h / 4.0, 1.0, 0.0)
+            self.assertAlmostEqual(first_hit(p_unit, a, b)[0], 0.8, places=12)
+            self.assertEqual(first_hit(p_unit, b, a)[0], 0.0)
         # Near-parallel ray barely above slab face misses.
         self.assertTrue(math.isinf(first_hit(self.p_solid, (1.0 + 1e-9, -1, 0), (1.0 + 1e-10, 1, 0))[0]))
+        # Near-parallel elliptical outer entry at h = 2^-47 crosses at t = 0.8.
+        p_eo = Plate("EO", (0, 0, 0), outline="ellipse", opening="solid", outer=(1, 1), thickness=2)
+        h = 2.0**-47
+        self.assertAlmostEqual(first_hit(p_eo, (0.0, 1.0 + h, 0.0), (0.0, 1.0 - h / 4.0, 0.0))[0], 0.8, places=12)
+        self.assertEqual(first_hit(p_eo, (0.0, 1.0 - h / 4.0, 0.0), (0.0, 1.0 + h, 0.0))[0], 0.0)
         # Citardauq stability: ray starting just outside a small ellipse far along tangent.
         pe = Plate("CE", (0, 0, 0), outline="ellipse", opening="solid", outer=(1, 1), thickness=2)
         s_pt = (0.0, 1.0 + 1e-10, -1e6)
@@ -149,6 +156,64 @@ class FiniteSegmentIntersections(unittest.TestCase):
         got = first_hit(pe, s_pt, e_pt)[0]
         self.assertAlmostEqual(got, ref, places=14)
         self.assertEqual(math.isfinite(got), math.isfinite(first_hit(pe, e_pt, s_pt)[0]))
+
+    def test_circular_aperture_roll_invariance(self):
+        # Circular bore wall contact at t = 0.25 must be invariant under plate roll.
+        for outline in ("box", "ellipse"):
+            for angle in (0, 10, 15, 30, 35, 45, 60, 70, 75, 80, 85):
+                p = Plate(
+                    "P", (0, 0, 0), roll=angle, outline=outline, outer=(20, 20), hole=(3, 3), thickness=2
+                )
+                self.assertEqual(first_hit(p, (-2, 3, 0), (2, 3, 0))[0], 0.25)
+                self.assertEqual(first_hit(p, (2, 3, 0), (-2, 3, 0))[0], 0.25)
+            # Nearby genuinely interior/exterior rays at roll=15 stay distinct.
+            p15 = Plate(
+                "P", (0, 0, 0), roll=15, outline=outline, outer=(20, 20), hole=(3, 3), thickness=2
+            )
+            eps_y = 2.0**-50
+            self.assertTrue(math.isinf(first_hit(p15, (-2, 3.0 - eps_y, 0), (2, 3.0 - eps_y, 0))[0]))
+            self.assertEqual(first_hit(p15, (-2, 3.0 + eps_y, 0), (2, 3.0 + eps_y, 0))[0], 0.25)
+        # Repeating slab exit fraction (Fixture 1: t = 2/3, rev = 1/3) under non-cardinal roll.
+        for angle in (0, 10, 15, 25, 40, 50, 65, 80):
+            p = Plate("P", (0, 0, 0), roll=angle, hole=(3, 3))
+            self.assertEqual(first_hit(p, (-3, -5, 0), (3, 7, 0))[0], float(Fraction(2, 3)))
+            self.assertEqual(first_hit(p, (3, 7, 0), (-3, -5, 0))[0], float(Fraction(1, 3)))
+        # Other cardinal normals (0, 0, 1) and (0, 1, 0) plus circular outer wall under roll.
+        for az, el, a, b in (
+            (0, 90, (3, 0, -2), (3, 0, 2)),
+            (90, 0, (3, -2, 0), (3, 2, 0)),
+        ):
+            for roll in (15, 75):
+                p = Plate(
+                    "P", (0, 0, 0), az=az, el=el, roll=roll, outline="box", outer=(20, 20), hole=(3, 3), thickness=2
+                )
+                self.assertEqual(first_hit(p, a, b)[0], 0.25)
+                self.assertEqual(first_hit(p, b, a)[0], 0.25)
+        p_og = Plate("OG", (0, 0, 0), roll=15, outline="ellipse", outer=(3, 3), hole=(2, 2), thickness=2)
+        self.assertEqual(first_hit(p_og, (-2, 3, 0), (2, 3, 0))[0], 0.25)
+        self.assertEqual(first_hit(p_og, (2, 3, 0), (-2, 3, 0))[0], 0.25)
+
+    def test_zero_thickness_no_systematic_fallback(self):
+        from unittest import mock
+        import bench
+
+        rng = np.random.default_rng(42)
+        n = 4096
+        a = rng.uniform(-15, 15, (n, 3))
+        b = rng.uniform(-15, 15, (n, 3))
+        a[:, 0] = -30
+        b[:, 0] = 30
+        p0 = Plate("P", (0, 0, 0), thickness=0)
+        mid = 0.5 * (a + b)
+        r_out = (mid[:, 1] / p0.outer[0]) ** 2 + (mid[:, 2] / p0.outer[1]) ** 2
+        r_hole = (mid[:, 1] / p0.hole[0]) ** 2 + (mid[:, 2] / p0.hole[1]) ** 2
+        ref = np.where((r_out <= 1.0) & (r_hole >= 1.0), 0.5, np.inf)
+        orig = bench._exact_first_hit
+        with mock.patch("bench._exact_first_hit", wraps=orig) as spy:
+            got = first_hit(p0, a, b)
+        self.assertEqual(spy.call_count, 0)
+        self.assertEqual(int(np.isfinite(got).sum()), 2058)
+        np.testing.assert_array_equal(got, ref)
 
     def test_rotation_translation_scale_and_reversal(self):
         # Exact 90° cardinal azimuth and roll puts hole semi-axis 3 along world Z (2 along X).
