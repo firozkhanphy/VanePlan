@@ -124,6 +124,18 @@ class SensorMap(QWidget):
             p.end()
 
 
+def sample_note(det):
+    if not det:
+        return ""
+    n = sum(p > 0 for row in det["pixel_w"] for p in row)
+    return (
+        f"{det['hits']:,} hits · {n:,} pixels with power. "
+        "Sparse maps can be dominated by sampling noise."
+        if n
+        else "No sampled power. Extinction is unproven."
+    )
+
+
 class Overview(QWidget):
     """Compact readout. Full tables, pixel filtering and pairing live in TraceResults."""
 
@@ -150,6 +162,7 @@ class Overview(QWidget):
         self.compare = table(["Signal", "Baseline", "Current"])
         self.note = QLabel()
         self.comparison = QLabel()
+        self.sampling = QLabel()
         self.result = None
         strip = QHBoxLayout(self)
         strip.setSpacing(2)
@@ -157,7 +170,7 @@ class Overview(QWidget):
         for widget, weight, note in (
             (self.totals, 32, self.note),
             (self.map, 23, None),
-            (self.paths, 24, None),
+            (self.paths, 24, self.sampling),
             (self.compare, 21, self.comparison),
         ):
             col = QVBoxLayout()
@@ -180,6 +193,7 @@ class Overview(QWidget):
     def refresh_map(self):
         uid = self.target.currentText()
         det = self.result["detectors"].get(uid) if self.result else None
+        self.sampling.setText(sample_note(det))
         self.map.set_map(det, self.units.currentIndex() == 1)
         self.families = (
             [

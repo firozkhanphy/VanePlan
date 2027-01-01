@@ -61,7 +61,9 @@ class TechnicalView(QWidget):
         self.setMinimumSize(310, 220)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Optical bench. Arrow keys orbit, F fits, plus and minus zoom.")
-        self.setToolTip("Drag to orbit · Right drag to pan · Wheel to zoom · Double-click to fit")
+        self.setToolTip(
+            "Drag to orbit · Shift + drag or right drag to pan · Wheel to zoom · Double-click to fit"
+        )
         self.layers = dict(
             grid=True,
             mounts=True,
@@ -77,6 +79,7 @@ class TechnicalView(QWidget):
         self.names = {}
         self._parts = ()
         self.hidden = set()
+        self.excluded = frozenset()
         self.objects = []
         self.pan = np.zeros(2)
         self.zoom = 1.0
@@ -126,6 +129,8 @@ class TechnicalView(QWidget):
     @parts.setter
     def parts(self, parts):
         from optical_trace import Scene
+
+        parts = tuple(p for p in parts if p.id not in self.excluded)
 
         laser = next((p.optic for p in parts if isinstance(p.optic, Laser)), None)
         surfaces = tuple(p.optic for p in parts if not isinstance(p.optic, Laser))
@@ -194,7 +199,7 @@ class TechnicalView(QWidget):
     def _render(self):
         w, h = self.width(), self.height()
         fast = self._settle.isActive()
-        sampling = min(0.72 if fast else 2.0, math.sqrt(4200000 / (w * h)))
+        sampling = min(0.50 if fast else 2.0, math.sqrt(4200000 / (w * h)))
         key = (
             w,
             h,
@@ -217,8 +222,8 @@ class TechnicalView(QWidget):
             d.item = i
             if obj.id == self.selection:
                 selected = i
-            if self.layers["mounts"]:
-                mount(d, obj, self.floor, not fast)
+            if self.layers["mounts"] and not fast:
+                mount(d, obj, self.floor, True)
             sensor = self.result["detectors"].get(obj.id) if self.result else None
             illustrate(d, obj, self.layers["mounts"], sensor)
         self._image = d.finish(selected)
@@ -277,25 +282,20 @@ class TechnicalView(QWidget):
         if not self.layers["paths"] or not self.result or self.suppress_paths:
             return
         cam = d.camera
-        lines = []
-        # Show a single unscattered launch per family, keeping the complete
-        # recorded polyline for an isolated family. Legend weights are qualitative.
-        families = self.result["families"] if self.path is None else [{"examples": [self.path]}]
-        for family in families:
-            records = family["examples"]
-            for j, ex in enumerate(records):
-                for xyz, scattered in segments(ex):
-                    if scattered:
-                        lines.append((True, j == 0, xyz))
-                    elif j == 0:
-                        direct = self.path is not None or (
-                            not family["scatter_order"] and family["path"][-1]["event"] == "detect"
-                        )
-                        lines.append((False, direct, xyz))
+        # Always draw the actual incoming path to each displayed scatter point.
+        # Overlapping shared segments from split rays are drawn once.
+        focused = self.path is not None
+        records = (
+            [self.path] if focused else [r for f in self.result["families"] for r in f["examples"]]
+        )
+        lines = {}
+        for record in records:
+            for xyz, scattered in segments(record):
+                lines[(scattered, xyz.tobytes())] = (scattered, xyz)
         # Depth-test screen samples against the same target as the instrument.
-        for scattered, first, xyz in sorted(lines, key=lambda x: x[1]):
+        for scattered, xyz in lines.values():
             a, b = cam.project(xyz)
-            if first or not scattered:
+            if focused or not scattered:
                 self._avoid.append(np.linspace(a, b, 24))
             length = np.linalg.norm(b - a)
             if length < 0.5:
@@ -309,16 +309,19 @@ class TechnicalView(QWidget):
             z = depth[0] + t * (depth[1] - depth[0])
             valid[valid] = z[valid] >= d.z[y[valid], x[valid]] - 0.65 / cam.scale
             ink = QColor(VIEW["scatteredPath" if scattered else "unscatteredPath"])
-            ink.setAlpha(238 if first else (105 if scattered else 40))
+            ink.setAlpha(244 if focused else (148 if scattered else 108))
             stroke = (
-                "unscattered" if not scattered else ("selectedScattered" if first else "scattered")
+                "unscattered"
+                if not scattered
+                else ("selectedScattered" if focused else "scattered")
             )
-            p.setPen(QPen(ink, VIEW[stroke + "StrokeLogicalPx"]))
+            width = VIEW[stroke + "StrokeLogicalPx"]
+            p.setPen(QPen(ink, width if scattered or focused else 1.65))
             for start, stop in np.flatnonzero(np.diff(np.r_[False, valid, False])).reshape(-1, 2):
                 v, w = xy[start], xy[stop - 1]
                 p.drawLine(QPointF(*v), QPointF(*w))
-                if first and stop - start > 68:
-                    arrow(p, v, w, 0.62, 9 if scattered else 11)
+                if stop - start > 68:
+                    arrow(p, v, w, 0.62, (9 if scattered else 11) if focused else 6)
 
     def _guides(self, p, cam, obj):
         c, axes = pose(obj)
@@ -468,7 +471,7 @@ class TechnicalView(QWidget):
         cam = d.camera
         if self.layers["grid"]:
             self._grid(p, cam)
-        if self.layers["mounts"]:
+        if self.layers["mounts"] and not self._settle.isActive():
             for obj in self.objects:
                 if obj.id in self.hidden:
                     continue
@@ -487,7 +490,9 @@ class TechnicalView(QWidget):
         for obj in self.objects:
             if obj.id not in self.hidden:
                 self._guides(p, cam, obj)
-        if self.measure and not any(o.id in self.hidden for o in self.measure):
+        if self.measure and not any(
+            o.id in self.hidden or o.id in self.excluded for o in self.measure
+        ):
             centers = np.array([pose(o)[0] for o in self.measure])
             a, b = cam.project(centers)
             p.setPen(QPen(QColor(VIEW["outline"]), 1, Qt.PenStyle.DashLine))
@@ -508,12 +513,12 @@ class TechnicalView(QWidget):
                 p.drawLine(QPointF(*a), QPointF(*b))
                 arrow(p, a, b, 1, 6)
                 p.drawText(QPointF(*(a + 43 * axis + [-4, 4])), name)
-        if self.layers["labels"]:
+        if self.layers["labels"] and not self._settle.isActive():
             self._annotate(p, cam)
         p.setFont(font(12))
         x, y = 12, self.height() - 15
         for label, role, width in (
-            ("Main beam", "unscatteredPath", 2.5),
+            ("Unscattered", "unscatteredPath", 1.65),
             ("After scatter", "scatteredPath", 1.3),
             ("Guide", "constructionGuide", 1.0),
         ):
@@ -532,6 +537,12 @@ class TechnicalView(QWidget):
     def mousePressEvent(self, event):
         self._drag = event.position().toPoint()
         self._moved = False
+        self._panning = bool(
+            event.button() != Qt.MouseButton.LeftButton
+            or event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        )
+        if self._panning:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseMoveEvent(self, event):
         if self._drag is None:
@@ -542,7 +553,7 @@ class TechnicalView(QWidget):
             return
         self._moved = True
         self._drag = pos
-        if event.buttons() & Qt.MouseButton.LeftButton:
+        if not self._panning:
             self.az -= delta.x() * 0.5
             self.el = min(90, max(-90, self.el + delta.y() * 0.5))
         else:
@@ -556,7 +567,8 @@ class TechnicalView(QWidget):
 
     def mouseReleaseEvent(self, event):
         self._drag = None
-        if getattr(self, "_moved", False) or not self.objects:
+        self.unsetCursor()
+        if getattr(self, "_panning", False) or getattr(self, "_moved", False) or not self.objects:
             return
         pos = event.position()
         for key, rect in self._labels.items():

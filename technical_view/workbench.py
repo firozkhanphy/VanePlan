@@ -5,8 +5,10 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QToolBar,
@@ -16,11 +18,12 @@ from PySide6.QtWidgets import (
 
 from bench_desktop import TraceWindow
 from bench_jobs import Part, TraceProject
-from optical_trace import Settings
+from optical_trace import Absorber, Settings
 
 from .example import drawing_bench
 from .icons import icon
-from .readout import Overview
+from .readout import Overview, sample_note
+from .records import RayInspector, StopTrial, pixel_label, route
 from .theme import stylesheet
 from .viewport import TechnicalView
 
@@ -48,6 +51,10 @@ class Workbench(TraceWindow):
         self.upper.setHandleWidth(3)
         self.middle.setHandleWidth(3)
         self.middle.setCollapsible(1, True)
+        self.results.pathPicked.disconnect(self.highlight)
+        self.results.pathPicked.connect(self.family_preview)
+        self.results.table.cellClicked.connect(self.choose_row)
+        self.results.table.cellActivated.connect(self.choose_row)
         self.overview = Overview()
         self.overview.pathPicked.connect(self.show_family)
         self.results.layout().addWidget(self.overview, 1)
@@ -68,6 +75,7 @@ class Workbench(TraceWindow):
     def reset(self, project, filename=None):
         self.search.clear()
         self.view.hidden.clear()
+        self.view.excluded = frozenset()
         super().reset(project, filename)
 
     def update_title(self):
@@ -193,7 +201,24 @@ class Workbench(TraceWindow):
         self.search.textChanged.connect(self.filter)
         layout.insertWidget(1, self.search)
         self.tree.setRootIsDecorated(True)
-        self.tree.itemChanged.connect(self.visibility)
+        self.tree.setColumnCount(2)
+        self.tree.setHeaderHidden(False)
+        self.tree.setHeaderLabels(["Object", "Trace"])
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(1, 56)
+        self.tree.itemChanged.connect(self.inclusion)
+        self.state_note = QLabel()
+        self.state_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.state_note.setWordWrap(True)
+        self.state_note.setStyleSheet("padding:4px;background:#fff2d6;color:#693800")
+        layout.insertWidget(2, self.state_note)
+        self.hide_selected = self.menu["View"].addAction(
+            "Hide selected drawing only", self.toggle_visibility
+        )
+        self.menu["View"].addAction("Show all included objects", self.show_objects)
         # Keep trace parameters in Settings, allow switching the compact left dock.
         self.setup.hide()
         layout.itemAt(layout.indexOf(self.setup) - 1).widget().hide()
@@ -207,6 +232,13 @@ class Workbench(TraceWindow):
             box.toggled.connect(a.setChecked)
             a.toggled.connect(box.setChecked)
             layout.addWidget(box)
+        return panel
+
+    def properties_panel(self):
+        panel = super().properties_panel()
+        self.sampling = QLabel()
+        self.sampling.setWordWrap(True)
+        self.maps.layout().insertWidget(1, self.sampling)
         return panel
 
     def viewport_panel(self):
@@ -223,31 +255,46 @@ class Workbench(TraceWindow):
         self.caption.setTextFormat(Qt.TextFormat.PlainText)
         self.caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         line.addWidget(self.caption, 1)
-        self.reset_path = QPushButton("All paths")
+        self.records = QPushButton("Ray data…")
+        self.records.clicked.connect(self.open_records)
+        line.addWidget(self.records)
+        self.reset_path = QPushButton("Overview")
         self.reset_path.clicked.connect(self.all_paths)
         line.addWidget(self.reset_path)
         layout.addLayout(line)
         return panel
 
     def refresh(self, uid):
+        self.view.excluded = getattr(self.project, "excluded", frozenset())
         super().refresh(uid)
         with QSignalBlocker(self.tree):
             for p in self.project.parts:
                 item = self.items[p.id]
                 name = type(p.optic).__name__.lower()
                 item.setIcon(0, icon("baffle" if name == "absorber" else name))
-                item.setCheckState(
-                    0,
-                    Qt.CheckState.Unchecked if p.id in self.view.hidden else Qt.CheckState.Checked,
-                )
-                item.setToolTip(
-                    0, item.text(0) + "   ·   Visibility only. Hidden parts still interact."
-                )
+                if isinstance(p.optic, Absorber):
+                    item.setCheckState(
+                        1,
+                        (
+                            Qt.CheckState.Unchecked
+                            if p.id in self.view.excluded
+                            else Qt.CheckState.Checked
+                        ),
+                    )
+                    item.setToolTip(
+                        1,
+                        "Include this stop in the current trace. Changes clear results. Projects reopen with all stops included.",
+                    )
+                else:
+                    item.setText(1, "On")
+                item.setToolTip(0, item.text(0))
+        self.describe_state()
         self.filter(self.search.text())
         self.run_button.setToolTip(self.setup.text())
 
     def select(self, uid, force=False, paths=True):
         super().select(uid, force, paths)
+        self.describe_state()
         for key, editor in self.inspector.fields.items():
             if key in ("X", "Y", "Z", "Azimuth", "Elevation", "Roll"):
                 # Long right-aligned values must retain their leading sign.
@@ -258,10 +305,121 @@ class Workbench(TraceWindow):
                     editor.setStyleSheet("font-size:11px;padding:1px")
                     editor.setMinimumWidth(111)
 
-    def visibility(self, item, col):
-        key = item.data(0, Qt.ItemDataRole.UserRole)
-        if key:
-            self.view.set_visible(key, item.checkState(0) == Qt.CheckState.Checked)
+    def describe_state(self):
+        omitted = self.view.excluded
+        hidden = self.view.hidden
+        notes = []
+        if omitted:
+            notes.append("Excluded for this session · " + ", ".join(sorted(omitted)))
+        if hidden:
+            notes.append("Hidden but still traced · " + ", ".join(sorted(hidden)))
+        self.state_note.setText("\n".join(notes))
+        self.state_note.setVisible(bool(notes))
+        self.hide_selected.setEnabled(self.selection is not None and self.selection not in omitted)
+        self.hide_selected.setText(
+            "Show selected drawing" if self.selection in hidden else "Hide selected drawing only"
+        )
+
+    def toggle_visibility(self):
+        key = self.selection
+        if key and key not in self.view.excluded:
+            self.view.set_visible(key, key in self.view.hidden)
+            self.describe_state()
+
+    def show_objects(self):
+        self.view.hidden.clear()
+        self.view.update()
+        self.describe_state()
+
+    def inclusion(self, item, column):
+        uid = item.data(0, Qt.ItemDataRole.UserRole)
+        if column != 1 or not uid or not isinstance(self.project.part(uid).optic, Absorber):
+            return
+        include = item.checkState(1) == Qt.CheckState.Checked
+        if include == (uid not in self.view.excluded):
+            return
+        if not self.apply():
+            with QSignalBlocker(self.tree):
+                item.setCheckState(1, Qt.CheckState.Unchecked if include else Qt.CheckState.Checked)
+            return
+        # Do not destroy a tree item while Qt is dispatching its check event.
+        self.remember()
+        omitted = self.view.excluded.symmetric_difference([uid])
+        args = self.project.parts, self.project.settings
+        self.project = StopTrial(*args, omitted) if omitted else TraceProject(*args)
+        self.view.excluded = omitted
+        self.view.parts = self.project.parts
+        self.invalidate()
+        self.measurement()
+        self.describe_state()
+        self.undo.setEnabled(True)
+        self.update_title()
+        self.statusBar().showMessage(
+            f"{uid} {'included in' if include else 'excluded from'} trace. Run Trace (F5) to recompute."
+        )
+
+    def save_as(self, path=None):
+        if self.view.excluded:
+            answer = QMessageBox.question(
+                self,
+                "Save complete bench?",
+                "Exclusions apply to this session. Saving keeps every stop and reopening includes them all. Use Export run for the exact traced inputs. Save the complete project?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        super().save_as(path)
+
+    def open_records(self):
+        if self.result:
+            dialog = RayInspector(self, self.result, self.view.path)
+            if dialog.exec():
+                self.inspect_example(dialog.record)
+
+    def inspect_example(self, example):
+        if self.results.pixel is not None:
+            self.pick_pixel(None)
+        target = example["steps"][-1]["component"]
+        if target in self.result["detectors"]:
+            self.select(target)
+        self.highlight(
+            example,
+            route(example)
+            + "\n"
+            + f"Scramble {example['replicate']+1} · Launch {example['launch']}"
+            + pixel_label(example),
+        )
+
+    def family_preview(self, example, caption):
+        if not getattr(self, "_isolating", False):
+            return
+        if (
+            self.results.pixel is not None
+            and example
+            and tuple(example.get("pixel_vu", ())) != tuple(self.results.pixel)
+        ):
+            self.highlight(
+                None, "No retained example at this pixel. See In pixel for its contribution."
+            )
+        else:
+            self.highlight(example, caption)
+
+    def isolate(self, family):
+        # The base results table also emits pathPicked during automatic row selection.
+        self._isolating = True
+        try:
+            self.results.highlight(family)
+        finally:
+            self._isolating = False
+
+    def choose_row(self, row, column):
+        if (
+            self.result
+            and self.results.tabs.currentIndex() == 1
+            and 0 <= row < len(self.results.families)
+        ):
+            self.isolate(self.results.families[row])
 
     def filter(self, text):
         for item in self.items.values():
@@ -271,6 +429,7 @@ class Workbench(TraceWindow):
         super().invalidate()
         self.view.set_result(None)
         self.toggle.setEnabled(False)
+        self.records.setEnabled(False)
         if hasattr(self, "overview"):
             self.overview.populate(None)
 
@@ -290,25 +449,49 @@ class Workbench(TraceWindow):
 
     def display_detector(self, uid, paths):
         super().display_detector(uid, paths)
+        self.sampling.setText(sample_note(self.result["detectors"][uid]))
         self.sync_tabs()
+        if paths:
+            self.all_paths()
+            self.caption.setText(
+                f"{uid} · {self.result['detectors'][uid]['hits']:,} hits. Select a path row to isolate an example."
+            )
 
     def pick_pixel(self, pixel):
         super().pick_pixel(pixel)
         self.sync_tabs()
+        if self.result:
+            self.all_paths()
+            if pixel is not None:
+                self.caption.setText(
+                    "Pixel filter active. Select a row to inspect a matching example."
+                )
 
     def show_family(self, family):
+        uid = family["path"][-1]["component"]
+        if self.results.uid != uid:
+            self.select(uid)
         if self.results.pixel is not None:
             self.results.pixel = None
             self.maps.map.pixel = None
             self.maps.map.update()
             self.maps.clear.setEnabled(False)
             self.maps.describe(None)
-        self.results.highlight(family)
+        self.isolate(family)
 
     def all_paths(self):
         self.buttons["paths"].setChecked(True)
+        if not self.result:
+            return
+        count = sum(len(f["examples"]) for f in self.result["families"])
         self.highlight(
-            None, "Stored examples   ·   Line width and count are illustrative.", show_all=True
+            None,
+            (
+                f"{count} retained histories · Finite legs only · Width does not encode power"
+                if count
+                else "No retained histories."
+            ),
+            show_all=bool(count),
         )
 
     def highlight(self, example, caption, *, show_all=False):
@@ -318,7 +501,7 @@ class Workbench(TraceWindow):
             self.buttons["paths"].setChecked(True)
         if not caption:
             self.caption.setText(
-                "Drag to orbit   ·   Right drag to pan   ·   Wheel to zoom   ·   F to fit"
+                "Drag to orbit   ·   Shift + drag to pan   ·   Wheel to zoom   ·   F to fit"
             )
         if not example and self.result:
             self.view_mode.setText("EXAMPLES" if not self.view.suppress_paths else "NO EXAMPLE")
@@ -334,6 +517,7 @@ class Workbench(TraceWindow):
         self.view.set_result(report)
         self.toggle.setEnabled(True)
         if any(f["examples"] for f in report["families"]):
+            self.records.setEnabled(True)
             self.all_paths()
         else:
             self.highlight(None, "No retained path samples. See results for detector totals.")

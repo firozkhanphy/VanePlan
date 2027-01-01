@@ -150,7 +150,6 @@ class TechnicalViewTests(unittest.TestCase):
         self.assertEqual(w.view.scene, original)
 
     def test_trace_cancel_retry_and_stale(self):
-        from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
         from optical_trace import Settings
@@ -169,23 +168,102 @@ class TechnicalViewTests(unittest.TestCase):
         self.assertFalse(w.stop.isEnabled())
         self.assertEqual(w.overview.totals.rowCount(), 2)
         w.select("D2")
+        self.assertIsNone(w.view.path)
+        self.assertIn("hits", w.sampling.text())
+        w.choose_row(0, 0)
         self.assertIsNotNone(w.view.path)
         self.assertEqual(w.view.path["steps"][-1]["component"], "D2")
         w.pick_pixel((0, 0))
-        self.assertTrue(w.view.suppress_paths)
+        self.assertIsNone(w.view.path)
         w.all_paths()
         self.assertFalse(w.view.suppress_paths)
         job = w.project.job()
-        w.items["S1"].setCheckState(0, Qt.CheckState.Unchecked)
+        w.select("S1")
+        w.toggle_visibility()
         self.assertIn("S1", w.view.hidden)
         self.assertEqual(w.project.job(), job)
-        w.select("S1")
+        w.toggle_visibility()
         self.edit(w, "thick", 1.0)
         self.assertIsNone(w.view.result)
         self.assertEqual(w.overview.totals.rowCount(), 0)
         self.assertTrue(w.apply())
         self.assertEqual(w.project.part("S1").optic.plate.thickness, 1.0)
         w.undo.trigger()
+
+    def test_stop_inclusion_and_replay(self):
+        from PySide6.QtCore import Qt
+
+        from optical_trace import Settings, trace
+        from technical_view.records import RayInspector
+
+        w = self.workbench()
+        w.reset(replace(w.project, settings=Settings(13, 2, examples_per_family=2)))
+
+        def replay():
+            job = w.project.job()
+            w.submitted = job
+            report = trace(w.view.scene, job.settings)
+            w.completed(job, report)
+            self.assertIs(w.result, report)
+            return report
+
+        original = w.project.job()
+        first = replay()
+        w.select("S1")
+        w.toggle_visibility()
+        self.assertIn("Hidden but still traced", w.state_note.text())
+        self.assertIs(w.result, first)
+        self.assertEqual(w.project.job(), original)
+        w.items["S1"].setCheckState(1, Qt.CheckState.Unchecked)
+        self.assertIsNone(w.view.result)
+        self.assertIsNone(w.result)
+        self.assertIn("Excluded", w.state_note.text())
+        self.assertNotIn("S1", w.project.job().scene)
+        self.assertIsNotNone(w.project.part("S1"))
+        w.completed(original, first)
+        self.assertIsNone(w.result)
+        second = replay()
+        self.assertNotEqual(first["scene_sha256"], second["scene_sha256"])
+        self.assertGreater(second["detectors"]["D2"]["hits"], first["detectors"]["D2"]["hits"])
+        self.assertEqual(second["detectors"]["D1"]["pixel_w"], first["detectors"]["D1"]["pixel_w"])
+        w.undo.trigger()
+        self.assertIsNone(w.result)
+        self.assertEqual(w.project.job(), original)
+        self.assertEqual(replay(), first)
+        w.select("D2")
+        self.assertIsNone(w.view.path)
+        f = w.results.families[0]
+        used = {tuple(x["pixel_vu"]) for x in f["examples"]}
+        missing = next(
+            divmod(int(k), 16) for k in f["pixel_w_by_index"] if divmod(int(k), 16) not in used
+        )
+        w.pick_pixel(missing)
+        w.choose_row(0, 0)
+        self.assertTrue(w.view.suppress_paths)
+        self.assertIsNone(w.view.path)
+        w.pick_pixel(next(iter(used)))
+        self.assertIsNone(w.view.path)
+        w.choose_row(0, 0)
+        self.assertEqual(tuple(w.view.path["pixel_vu"]), w.results.pixel)
+        dialog = RayInspector(w, first, w.view.path)
+        self.assertEqual(dialog.record, w.view.path)
+        self.assertEqual(dialog.table.rowCount(), 3)
+        self.assertIn("Lambertian", dialog.note.text())
+        dialog.close()
+
+    def test_shift_drag_keeps_camera_angle(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        w = self.workbench()
+        v = w.view
+        start = (v.az, v.el)
+        shift = Qt.KeyboardModifier.ShiftModifier
+        QTest.mousePress(v, Qt.MouseButton.LeftButton, shift, QPoint(3, 5))
+        QTest.mouseMove(v, QPoint(23, 16))
+        QTest.mouseRelease(v, Qt.MouseButton.LeftButton, shift, QPoint(23, 16))
+        self.assertEqual(start, (v.az, v.el))
+        np.testing.assert_array_equal(v.pan, [20, 11])
 
     def test_incomplete_documents(self):
         from optical_trace import Mirror
