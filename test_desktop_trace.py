@@ -319,7 +319,7 @@ class TraceDesktop(unittest.TestCase):
                 roll=0,
                 enabled=True,
                 profile=dict(
-                    schema="vaneplan.profile/1", outer_radius=20, stations=[[-2, 2], [2, 4]]
+                    schema="vaneplan.profile/1", outer_radius=20, stations=[[-2, 2], [-2, 4]]
                 ),
             ),
         )
@@ -347,7 +347,7 @@ class TraceDesktop(unittest.TestCase):
                     error = self.errors.pop()
                     self.assertIn("unchanged", error)
                     if data is bad:
-                        self.assertIn("Profile", error)
+                        self.assertIn("strictly increasing", error)
                     self.assertIs(w.result, r)
                     self.assertEqual(
                         (w.project, w.selection, w.filename, w.reference, w.history), before

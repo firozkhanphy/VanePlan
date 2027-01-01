@@ -1,14 +1,16 @@
 """Orthographic instrument view. Drawing and numerical intersection stay separate."""
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 import optical_trace as optical
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import QWidget
 
 from bench import KINDS, Beam, Plate, frame, vector
+from baffle_profile import ProfileBaffle
 
 TEAL = "#51dfc7"
 BLUE = "#7aaaff"
@@ -330,6 +332,7 @@ class TraceView(View):
     """Orthographic scene with pickable geometry and a single recorded path overlay."""
 
     selected = Signal(str)
+    supports_profiles = True
 
     def __init__(self):
         super().__init__()
@@ -365,6 +368,12 @@ class TraceView(View):
             center, axes = optical_geometry(obj)
             if isinstance(obj, optical.Laser):
                 radius = obj.radius_mm(0)
+            elif part.profiled:
+                body = BaffleDisplay.of(obj.plate)
+                rims = body.outer_rims(center, axes, theta)
+                points.extend(np.vstack(rims))
+                objects.append((part, center, axes, None, rims))
+                continue
             elif isinstance(obj, optical.Absorber):
                 radius = obj.plate.outer[0]
             else:
@@ -452,6 +461,26 @@ class TraceView(View):
             active = part.id == self.selection
             hit = QPainterPath()
             hit.addEllipse(c, 12, 12)
+            if part.profiled:
+                body = BaffleDisplay.of(obj.plate)
+                # The pose origin need not be inside the body. Project the actual
+                # axial span and anchor the caption to its visible midpoint.
+                c = xy(center + axes[:, 2] * body.midpoint)
+                hit = body.draw(
+                    p,
+                    c,
+                    axes[:, 2] @ projection,
+                    float(axes[:, 2] @ frame(self.az, self.el)[:, 2]),
+                    scale,
+                    active,
+                )
+                if active and self.guides and not self.path:
+                    arrow(c, xy(center + axes[:, 2] * (body.midpoint + 45 / scale)), color, 1.4)
+                boundary = hit.boundingRect().adjusted(-4, -4, 4, 4)
+                occupied.append(boundary)
+                labels.append((part, c, color, active, boundary))
+                self.targets.append((part.id, hit))
+                continue
             if isinstance(obj, optical.Absorber) and len(rims) == 2:
                 for i in range(0, 80, 4):
                     pen("#607d98")
@@ -614,3 +643,109 @@ class TraceView(View):
             tip = root + QPointF(*v) * 26
             arrow(root, tip, color)
             text(tip.x() + (-11 if name == "Z" else 3), tip.y() + 3, name, color, 10, True)
+
+
+@dataclass(frozen=True)
+class BaffleDisplay:
+    """Display-only surface of revolution, retaining every local station in mm.
+
+    A Plate sheet has a single station. A profile uses the exact station list
+    including its axial offset. No fitting or analytical query uses this drawing.
+    """
+
+    outer: float
+    stations: tuple[tuple[float, float], ...]
+
+    @classmethod
+    def of(cls, body):
+        if isinstance(body, ProfileBaffle):
+            return cls(body.profile.outer_radius, body.profile.stations)
+        half = body.thickness / 2
+        ends = (-half, half) if half else (0.0,)
+        return cls(body.outer[0], tuple((z, body.hole[0]) for z in ends))
+
+    @property
+    def midpoint(self):
+        return (self.stations[0][0] + self.stations[-1][0]) / 2
+
+    @property
+    def thickness(self):
+        return self.stations[-1][0] - self.stations[0][0]
+
+    def outer_rims(self, center, axes, theta):
+        ring = self.outer * (
+            np.outer(np.cos(theta), axes[:, 0]) + np.outer(np.sin(theta), axes[:, 1])
+        )
+        return [center + z * axes[:, 2] + ring for z in (self.stations[0][0], self.stations[-1][0])]
+
+    def draw(self, p, center, axis, depth, scale, selected=False, hidden=False):
+        """Project circular sections orthographically, back to front.
+
+        Axis is projected +z, depth is its component toward the viewer. For
+        each linear bore segment the two projected end disks delimit the
+        through-opening. Paint exposed walls within the nearer aperture.
+        """
+        transform = (
+            QTransform()
+            .translate(center.x(), center.y())
+            .rotateRadians(math.atan2(axis[1], axis[0]))
+        )
+        axial = scale * math.hypot(*axis)
+        radius = self.outer * scale
+        half = self.thickness * axial / 2
+
+        def disk(x, r):
+            path = QPainterPath()
+            path.addEllipse(QPointF(x, 0), r * abs(depth), r)
+            return path
+
+        face = disk(half if depth >= 0 else -half, radius)
+        silhouette = face
+        if half:
+            barrel = QPainterPath()
+            barrel.addRect(QRectF(-half, -radius, 2 * half, 2 * radius))
+            silhouette = barrel.united(disk(-half, radius)).united(disk(half, radius))
+        openings = [disk((z - self.midpoint) * axial, r * scale) for z, r in self.stations]
+        if depth < 0:
+            openings.reverse()
+        aperture = openings[-1]
+        through = aperture
+        for other in reversed(openings[:-1]):
+            through = through.intersected(other)
+            if through.isEmpty():
+                break
+
+        def graphite(colors):
+            gradient = QLinearGradient(0, -radius, 0, radius)
+            for i, c in enumerate(colors):
+                gradient.setColorAt(i / (len(colors) - 1), QColor(c))
+            return gradient
+
+        p.save()
+        p.setTransform(transform, True)
+        edge = QColor("#145dbd" if selected else "#333c47")
+        if half:
+            p.fillPath(
+                silhouette.subtracted(face), graphite(["#69747e", "#d6dbe0", "#929da9", "#555f6a"])
+            )
+        p.fillPath(face.subtracted(aperture), graphite(["#a6afb9", "#838e99", "#66727e"]))
+        p.fillPath(aperture.subtracted(through), graphite(["#272e37", "#505a64", "#929ca6"]))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if hidden and half:
+            p.setPen(QPen(QColor("#cfd6dd"), 0.9, Qt.PenStyle.DashLine))
+            for ring in openings[:-1]:
+                p.drawPath(ring)
+        p.setPen(QPen(QColor("#343b43"), 1))
+        p.drawPath(face)
+        p.setPen(QPen(QColor("#dde4eb"), 1))
+        p.drawPath(aperture)
+        if not through.isEmpty():
+            p.setPen(QPen(QColor("#28323b"), 0.85))
+            p.drawPath(through)
+        p.setPen(QPen(edge, 2 if selected else 1.1))
+        p.drawPath(silhouette)
+        if selected:
+            p.setPen(QPen(QColor("#94c3ff"), 1))
+            p.drawPath(silhouette)
+        p.restore()
+        return transform.map(silhouette.subtracted(through))
