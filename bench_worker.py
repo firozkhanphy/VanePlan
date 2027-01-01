@@ -7,6 +7,11 @@ from bench import analyse, read_scene, sweep
 
 
 def calculate(request):
+    if "settings" in request:
+        import optical_trace as optical
+
+        scene = optical.scene_from_snapshot(json.loads(request["scene"]))
+        return optical.trace(scene, optical.Settings(**request["settings"]))
     scene = read_scene(json.loads(request["scene"]))
     options = dict(order=request["order"], seed=request["seed"])
     grid = request["grid"]

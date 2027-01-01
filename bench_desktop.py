@@ -1,13 +1,16 @@
-"""Native Qt desktop editor for VanePlan 0.3. All analyses use bench.py."""
+"""Native Qt optical trace and prescribed bench workspaces."""
 
 import json
 import math
 import sys
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtGui import QKeySequence, QShortcut
+import numpy as np
+import optical_trace as optical
+from optical_trace.example import experiment
+from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -27,10 +30,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabBar,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -47,13 +52,14 @@ from bench import (
     Source,
     apply_candidate,
     demo,
+    frame,
     read_scene,
     return_leg,
     write_csv,
 )
-from bench_explorer import Explorer, SHAPES, power_text
-from bench_jobs import Activity, Grid, Job, Simulation
-from bench_view import View
+from bench_explorer import Explorer, MapPanel, SHAPES, TraceResults, power_text
+from bench_jobs import Activity, Grid, Job, Part, Simulation, TraceProject
+from bench_view import TraceView, View, optical_geometry
 
 GROUPS = {
     "beams": "Beam legs",
@@ -963,19 +969,1121 @@ class Window(QMainWindow):
                 self.warn(e)
 
 
+# Optical trace workspace. Keep its explicit-run model independent of Window's
+# automatic prescribed-source analysis and clearance results.
+TRACE_STYLE = """
+QWidget {background:#ffffff; color:#1b344c; font-size:12px}
+QLabel[title="true"] {color:#16334b; font-size:14px; font-weight:700}
+QLabel[info="true"] {color:#50677b; font-size:11px}
+QLabel[section="true"] {font-size:11px; color:#476581; font-weight:700; padding-top:5px}
+QPushButton, QComboBox, QLineEdit {border:1px solid #cbd6e1; border-radius:4px; padding:5px 8px; min-height:17px}
+QLineEdit {selection-background-color:#097d75}
+QLineEdit:focus,QComboBox:focus,QPushButton:focus{border:1px solid #007f78}
+QPushButton:hover{background:#e8f4f4;border-color:#76a6a6}
+QPushButton:disabled{background:#f6f8fa;color:#8496a6}
+QPushButton[action="true"]{font-weight:bold;background:#00786e;color:white;border:1px solid #00786e;padding:6px 13px}
+QPushButton[action="true"]:hover{background:#00655f}
+QPushButton[action="true"]:disabled{background:#a9bfbe;border-color:#a9bfbe;color:white}
+QPushButton::menu-indicator {subcontrol-position:right center; right:6px}
+QPushButton[menuButton="true"]{padding-right:21px}
+QPushButton[flatTool="true"]{border:1px solid transparent; padding:4px 7px}
+QPushButton[flatTool="true"]:checked{background:#dcebf0;color:#095c61;border-color:#c8dee4}
+QPushButton[flatTool="true"]:hover{background:#e5f0f3}
+QSplitter::handle{background:#d6dfe7}
+QTreeWidget {border:0;outline:0;alternate-background-color:white}
+QTreeWidget::item {padding:6px 1px;border-radius:4px}
+QTreeWidget::item:selected {background:#daf1ef;color:#00665f}
+QTableWidget {gridline-color:#e3eaf1;border:1px solid #dfe7ed;alternate-background-color:#f6f9fc;selection-background-color:#d6efee;selection-color:#075652}
+QHeaderView::section{border:0;padding:5px 4px;background:#edf2f7;color:#49627a;font-size:11px;font-weight:bold}
+QTabBar::tab {padding:7px 10px;color:#516780;border-bottom:2px solid #e8edf2}
+QTabBar::tab:selected {border-bottom:2px solid #00776e;color:#006d65;font-weight:700}
+QTabBar::tab:disabled{color:#8e9ca8}
+QScrollArea {border:0}
+QStatusBar {border-top:1px solid #dce4ec}
+"""
+
+
+def section(title):
+    return label(title, "section")
+
+
+def flat(title, callback):
+    b = button(title, callback)
+    b.setProperty("flatTool", True)
+    return b
+
+
+def menu_button(title, entries, primary=False):
+    b = button(title, primary=primary)
+    b.setProperty("menuButton", True)
+    m = QMenu(b)
+    for name, fn in entries:
+        m.addAction(name, fn)
+    b.setMenu(m)
+    return b
+
+
+def part_icon(kind):
+    pm = QPixmap(40, 40)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    color = {
+        optical.Laser: "#008779",
+        optical.Detector: "#ae620a",
+        optical.Mirror: "#4566b3",
+        optical.Absorber: "#526778",
+    }[kind]
+    p.setPen(QPen(QColor(color), 1.6))
+    if kind == optical.Laser:
+        p.drawEllipse(2, 7, 6, 6)
+        for y in (5, 10, 15):
+            p.drawLine(9, 10, 18, y)
+    elif kind == optical.Detector:
+        p.drawRoundedRect(2, 2, 16, 16, 4, 4)
+        for i in (8, 12):
+            p.drawLine(i, 3, i, 17)
+            p.drawLine(3, i, 17, i)
+    elif kind == optical.Mirror:
+        p.drawLine(2, 17, 17, 2)
+        for i in (6, 10, 14):
+            p.drawLine(i, 20 - i, i + 3, 23 - i)
+    else:
+        p.drawEllipse(2, 2, 16, 16)
+        p.drawEllipse(7, 7, 6, 6)
+    p.end()
+    return QIcon(pm)
+
+
+def angles_of(obj):
+    if isinstance(obj, optical.Absorber):
+        p = obj.plate
+        return p.az, p.el, p.roll
+    nx, ny, nz = obj.frame.normal
+    az = math.degrees(math.atan2(ny, nx))
+    el = math.degrees(math.atan2(nz, math.hypot(nx, ny)))
+    u0, v0, _ = frame(az, el).T
+    roll = math.degrees(math.atan2(np.dot(obj.frame.u, v0), np.dot(obj.frame.u, u0)))
+    return az, el, roll
+
+
+def pose(center, angles):
+    axes = frame(*angles)
+    # Exact octants can otherwise land on opposite sides of a pixel boundary
+    # when entered as angles vs normalized direction pairs in a snapshot.
+    if all(angle % 45 == 0 for angle in angles):
+        for value in (0.0, 1.0, -1.0, 1 / math.sqrt(2), -1 / math.sqrt(2)):
+            axes[np.abs(axes - value) < 1e-15] = value
+    return optical.Frame(center, axes[:, 2], axes[:, 0])
+
+
+class TraceInspector(QWidget):
+    changed = Signal()
+    applyRequested = Signal()
+
+    def __init__(self):
+        super().__init__()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(self.scroll)
+        self.commit = button("Apply changes", self.applyRequested.emit, True)
+        self.discard = button("Reset")
+        footer = row(self.discard, self.commit)
+        footer.setContentsMargins(11, 0, 11, 10)
+        outer.addLayout(footer)
+        self.load(None)
+
+    def load(self, part):
+        self.part = part
+        self.pending = False
+        self.commit.setEnabled(False)
+        self.discard.setEnabled(False)
+        self.fields = {}
+        content = QWidget()
+        # Return in an editor can commit while that field still handles a key event.
+        old = self.scroll.takeWidget()
+        if old is not None:
+            old.deleteLater()
+        self.scroll.setWidget(content)
+        self.scroll.verticalScrollBar().setValue(0)
+        form = QVBoxLayout(content)
+        form.setSpacing(6)
+        form.setContentsMargins(12, 9, 12, 8)
+        if not part:
+            message = label(
+                "Choose + Add to place your laser, a mirror, a detector or an absorbing stop. Select any component to edit its physical properties."
+            )
+            message.setWordWrap(True)
+            form.addWidget(message)
+            form.addStretch()
+            return
+        obj = part.optic
+        self.initial = {}
+
+        def field(key, value, caption=None):
+            text = value if isinstance(value, str) else f"{value:.13g}"
+            editor = QLineEdit(text)
+            editor.setMinimumWidth(38)
+            editor.setAccessibleName(caption or key)
+            if key != "name":
+                editor.setAlignment(Qt.AlignmentFlag.AlignRight)
+            editor.textEdited.connect(self.edited)
+            editor.returnPressed.connect(self.applyRequested)
+            self.fields[key] = editor
+            self.initial[key] = text
+            if caption:
+                name = QLabel(caption)
+                name.setMinimumWidth(132)
+                form.addLayout(row(name, editor))
+            return editor
+
+        form.addLayout(row(label(part.id, "title"), field("name", part.name)))
+        form.addWidget(section("POSITION   /   mm"))
+        center, _ = optical_geometry(obj)
+
+        def triple(keys, values):
+            top = QHBoxLayout()
+            for key, x in zip(keys, values):
+                col = QVBoxLayout()
+                col.setSpacing(2)
+                col.addWidget(label(key))
+                col.addWidget(field(key, x))
+                top.addLayout(col, 1)
+            form.addLayout(top)
+
+        triple(("X", "Y", "Z"), center)
+        form.addWidget(section("ORIENTATION   /   degrees"))
+        triple(("Azimuth", "Elevation", "Roll"), angles_of(obj))
+        form.addWidget(label("World Z → local −U → local normal"))
+        self.axes = label("")
+        self.axes.setStyleSheet(
+            "font-family:Consolas,monospace;font-size:11px;padding:5px;background:#eef4f7;color:#35546c"
+        )
+        form.addWidget(self.axes)
+        self.derived = label("")
+        self.derived.setWordWrap(True)
+        if isinstance(obj, optical.Laser):
+            form.addWidget(section("TEM₀₀   /   LASER"))
+            field("power", obj.power_w, "Power (W)")
+            field("wave", obj.wavelength_nm, "Wavelength (nm)")
+            field("waist", obj.waist_mm, "1/e² waist (mm)")
+            field("station", obj.waist_position_mm, "Waist position (mm)")
+            field("pol", obj.linear_reference_deg, "Polarization (°)")
+            note = "Positive waist position is downstream. Linear polarization from U toward V is metadata only."
+        elif isinstance(obj, optical.Absorber):
+            form.addWidget(section("BLACK STOP   /   mm"))
+            field("outer", obj.plate.outer[0], "Outer radius (mm)")
+            field("hole", obj.plate.hole[0], "Open radius (mm)")
+            field("thick", obj.plate.thickness, "Thickness (mm)")
+            note = "Absorbing material includes the rim. Use 0 mm thickness for an annular sheet."
+        else:
+            form.addWidget(section("MIRROR" if isinstance(obj, optical.Mirror) else "DETECTOR"))
+            field("radius", obj.radius_mm, "Radius (mm)")
+            if isinstance(obj, optical.Mirror):
+                for key in ("front", "back"):
+                    face = getattr(obj, key)
+                    form.addWidget(section(key.upper() + "   /   INCIDENT FRACTIONS"))
+                    field(key + "spec", face.specular, "Specular")
+                    field(key + "diff", face.diffuse, "Lambertian")
+                note = "N points out of the front face. Each side must sum to at most 1."
+            else:
+                field("pixels", obj.pixels, "Pixels per side")
+                note = "N points toward the active side. The detector terminates a ray on either face. Back hits are absorbed."
+        form.addWidget(self.derived)
+        hint = label(note)
+        hint.setWordWrap(True)
+        form.addWidget(hint)
+        form.addStretch()
+        self.refresh()
+
+    def edited(self):
+        first = not self.pending
+        self.pending = True
+        if first:
+            self.changed.emit()
+        self.commit.setEnabled(True)
+        self.discard.setEnabled(True)
+        self.refresh()
+
+    def refresh(self):
+        try:
+            value = self.value()
+            obj = value.optic
+            _, axes = optical_geometry(obj)
+            self.axes.setText(
+                "\n".join(
+                    f"{key}  " + "  ".join(f"{x: .3f}" for x in col)
+                    for key, col in zip("UVN", axes.T)
+                )
+            )
+            detail = ""
+            if isinstance(obj, optical.Laser):
+                detail = f"Gaussian launch radius   {obj.radius_mm(0):.6g} mm"
+            if isinstance(obj, optical.Mirror):
+                detail = f"Absorption    front {obj.front.absorbed:.6g}   /   back {obj.back.absorbed:.6g}"
+            self.derived.setStyleSheet("color:#006e65;font-weight:600")
+            self.derived.setText(detail)
+        except (ValueError, OverflowError) as exc:
+            self.axes.setText("Check the edited values.")
+            self.derived.setStyleSheet("color:#a44920")
+            self.derived.setText(str(exc))
+
+    def value(self):
+        obj = self.part.optic
+
+        def number(key, original):
+            s = self.fields[key].text().strip()
+            if s == self.initial[key]:
+                return original
+            x = float(s)
+            if not math.isfinite(x):
+                raise ValueError("Enter finite values.")
+            return x
+
+        xyz = obj.plate.center if isinstance(obj, optical.Absorber) else obj.frame.center_mm
+        center = tuple(number(k, x) for k, x in zip("XYZ", xyz))
+        original = angles_of(obj)
+        angles = tuple(number(k, x) for k, x in zip(("Azimuth", "Elevation", "Roll"), original))
+        if abs(angles[1]) > 90:
+            raise ValueError("Elevation must be between −90° and +90°.")
+        if isinstance(obj, optical.Absorber):
+            base = obj.plate
+            p = replace(
+                base,
+                center=center,
+                az=angles[0],
+                el=angles[1],
+                roll=angles[2],
+                outer=(number("outer", base.outer[0]),) * 2,
+                hole=(number("hole", base.hole[0]),) * 2,
+                thickness=number("thick", base.thickness),
+            )
+            result = replace(obj, plate=p)
+        else:
+            f = replace(obj.frame, center_mm=center) if angles == original else pose(center, angles)
+            if isinstance(obj, optical.Laser):
+                result = replace(
+                    obj,
+                    frame=f,
+                    power_w=number("power", obj.power_w),
+                    wavelength_nm=number("wave", obj.wavelength_nm),
+                    waist_mm=number("waist", obj.waist_mm),
+                    waist_position_mm=number("station", obj.waist_position_mm),
+                    linear_reference_deg=number("pol", obj.linear_reference_deg),
+                )
+            elif isinstance(obj, optical.Mirror):
+
+                def face(k):
+                    old = getattr(obj, k)
+                    return optical.Face(
+                        number(k + "spec", old.specular), number(k + "diff", old.diffuse)
+                    )
+
+                result = replace(
+                    obj,
+                    frame=f,
+                    radius_mm=number("radius", obj.radius_mm),
+                    front=face("front"),
+                    back=face("back"),
+                )
+            else:
+                result = replace(
+                    obj,
+                    frame=f,
+                    radius_mm=number("radius", obj.radius_mm),
+                    pixels=int(self.fields["pixels"].text()),
+                )
+        return Part(self.fields["name"].text().strip(), result)
+
+
+class TraceOptions(QDialog):
+    def __init__(self, parent, settings):
+        super().__init__(parent)
+        self.setWindowTitle("Trace settings")
+        self.setMinimumWidth(365)
+        form = QFormLayout(self)
+        self.mode = combo(["Gaussian TEM₀₀", "Chief ray · point check"])
+        self.mode.setCurrentIndex(int(settings.launch == "chief"))
+        self.order = combo([f"{i}   ·   {2**i:,} launches" for i in range(1, 19)])
+        self.order.setCurrentIndex(settings.order - 1)
+        form.addRow("Launch", self.mode)
+        form.addRow("Sobol order", self.order)
+        self.fields = {}
+        for name, title in (
+            ("replicates", "Scrambles (1–64)"),
+            ("seed", "Seed"),
+            ("max_specular", "Reflection cap (0–16)"),
+            ("examples_per_family", "Examples / family (0–8)"),
+        ):
+            editor = QLineEdit(str(getattr(settings, name)))
+            self.fields[name] = editor
+            form.addRow(title, editor)
+        hint = label(
+            "One diffuse generation per path. Use at least 8 independent scrambles to estimate sampling error. Captured examples do not affect power."
+        )
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def accept(self):
+        try:
+            self.settings = optical.Settings(
+                order=self.order.currentIndex() + 1,
+                launch="chief" if self.mode.currentIndex() else "gaussian",
+                **{k: int(e.text()) for k, e in self.fields.items()},
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Check trace settings", str(exc))
+            return
+        super().accept()
+
+
+def folded_project():
+    scene = experiment()
+    items = {o.id: o for o in (scene.laser, *scene.surfaces)}
+    return TraceProject(
+        tuple(
+            Part(name, items[key])
+            for key, name in (
+                ("L", "Laser"),
+                ("M", "Fold mirror"),
+                ("D1", "Science"),
+                ("D2", "Stray"),
+            )
+        )
+    )
+
+
+class TraceWindow(QMainWindow):
+    """One editable optical experiment. The prescribed bench stays a separate document."""
+
+    def __init__(self):
+        super().__init__()
+        self.setStyleSheet(TRACE_STYLE)
+        available = self.screen().availableGeometry()
+        self.resize(min(1390, available.width() - 24), min(860, available.height() - 55))
+        self.legacy = None
+        self.jobs = Simulation(self)
+        self.activity = Activity(self.jobs)
+        self.jobs.completed.connect(self.completed)
+        self.jobs.failed.connect(self.failed)
+        self.activity.cancel.connect(self.cancel)
+        self.activity.retry.connect(self.run)
+        self.result = self.submitted = self.reference = None
+        self.selection = self.filename = self.retry_job = None
+        self.project = TraceProject()
+        self.history = []
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(self.toolbar())
+        layout.addWidget(self.activity)
+        self.notice = label("")
+        self.notice.setWordWrap(True)
+        self.notice.setStyleSheet("background:#fff1d7;color:#814312;padding:5px 13px")
+        self.notice.hide()
+        layout.addWidget(self.notice)
+        self.body = QSplitter()
+        self.body.setHandleWidth(1)
+        self.body.setChildrenCollapsible(False)
+        layout.addWidget(self.body, 1)
+        self.body.addWidget(self.component_panel())
+        self.middle = QSplitter(Qt.Orientation.Vertical)
+        self.middle.setHandleWidth(2)
+        self.middle.setChildrenCollapsible(False)
+        self.body.addWidget(self.middle)
+        self.upper = QSplitter()
+        self.upper.setChildrenCollapsible(False)
+        self.upper.setHandleWidth(1)
+        self.middle.addWidget(self.upper)
+        self.upper.addWidget(self.viewport_panel())
+        self.upper.addWidget(self.properties_panel())
+        self.results = TraceResults()
+        self.middle.addWidget(self.results)
+        self.results.detectorPicked.connect(self.pick_detector)
+        self.results.pathPicked.connect(self.highlight)
+        self.results.capture.connect(self.capture)
+        self.results.export.connect(self.export)
+        self.body.setSizes([218, 1170])
+        self.body.setStretchFactor(1, 1)
+        self.upper.setSizes([840, 316])
+        self.upper.setStretchFactor(0, 1)
+        self.middle.setStretchFactor(0, 1)
+        self.middle.setSizes([560, 218])
+        for key, fn in [
+            ("Ctrl+N", self.blank),
+            ("Ctrl+O", self.open),
+            ("Ctrl+S", self.save),
+            ("Ctrl+Z", self.revert),
+            ("F5", self.run),
+        ]:
+            QShortcut(QKeySequence(key), self, activated=fn)
+        self.statusBar().setSizeGripEnabled(False)
+        self.reset(folded_project())
+
+    def toolbar(self):
+        brand = label("VanePlan", "title")
+        brand.setStyleSheet("font-weight:750;color:#006e65;font-size:21px;padding-right:6px")
+        modes = menu_button(
+            "Optical trace",
+            [
+                ("Beam clearance", lambda: self.bench(1)),
+                ("Prescribed diffuse transfer", lambda: self.bench(0)),
+            ],
+        )
+        modes.setToolTip("Open a separate prescribed-source or clearance bench")
+        filemenu = menu_button(
+            "Project",
+            [
+                ("Blank project", self.blank),
+                ("Folded mirror example", self.example),
+                ("Open…", self.open),
+                ("Save", self.save),
+                ("Save as…", self.save_as),
+            ],
+        )
+        self.undo = button("Undo", self.revert)
+        self.title = label("", "title")
+        self.title.setMinimumWidth(60)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.run_button = button("▶   Run && Trace", self.run, True)
+        self.run_button.setToolTip("Trace the current experiment  ·  F5")
+        bar = QHBoxLayout()
+        bar.setContentsMargins(15, 10, 14, 10)
+        bar.setSpacing(8)
+        for obj in (
+            brand,
+            modes,
+            filemenu,
+            button("Save", self.save),
+            self.undo,
+            self.title,
+            button("Trace settings", self.configure),
+            self.run_button,
+        ):
+            bar.addWidget(obj, int(obj is self.title))
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return bar
+
+    def component_panel(self):
+        left = QWidget()
+        left.setMinimumWidth(190)
+        sidebar = QVBoxLayout(left)
+        sidebar.setContentsMargins(11, 10, 11, 14)
+        sidebar.setSpacing(9)
+        self.add = menu_button(
+            "+ Add",
+            [
+                (name, lambda checked=False, k=k: self.create(k))
+                for k, name in (
+                    (optical.Laser, "TEM₀₀ laser"),
+                    (optical.Mirror, "Plane mirror"),
+                    (optical.Detector, "Detector"),
+                    (optical.Absorber, "Black circular stop"),
+                )
+            ],
+            True,
+        )
+        sidebar.addLayout(row(label("Components", "title"), None, self.add))
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(12)
+        self.tree.setMinimumHeight(100)
+        self.tree.setIconSize(QSize(18, 18))
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tree.currentItemChanged.connect(self.tree_selected)
+        sidebar.addWidget(self.tree, 1)
+        self.copy = button("Duplicate", self.duplicate)
+        self.remove = button("Delete", self.delete)
+        sidebar.addLayout(row(self.copy, self.remove))
+        sidebar.addWidget(section("MEASURE FROM SELECTION"))
+        self.measure = QComboBox()
+        self.measure.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.measure.setAccessibleName("Measure to component")
+        self.measure.currentIndexChanged.connect(self.measurement)
+        sidebar.addWidget(self.measure)
+        self.reading = label("")
+        self.reading.setWordWrap(True)
+        self.reading.setMinimumHeight(36)
+        sidebar.addWidget(self.reading)
+        sidebar.addWidget(section("TRACE SETUP"))
+        self.setup = label("")
+        self.setup.setWordWrap(True)
+        self.setup.setStyleSheet(
+            "color:#284b62;font-size:12px;padding:7px;background:#edf4f7;border-radius:4px"
+        )
+        sidebar.addWidget(self.setup)
+        return left
+
+    def viewport_panel(self):
+        vp = QWidget()
+        viewport = QVBoxLayout(vp)
+        viewport.setContentsMargins(0, 0, 0, 0)
+        viewport.setSpacing(0)
+        self.view = TraceView()
+        self.view.selected.connect(self.select)
+        self.guides = QCheckBox("Guides")
+        self.guides.setChecked(True)
+        self.guides.toggled.connect(self.toggle_guides)
+        self.view_mode = label("GEOMETRY", "section")
+        tools = row(
+            flat("3D", self.view.isometric),
+            flat("Top", lambda: self.view.orient(-90, 90)),
+            flat("Front", lambda: self.view.orient(-90, 0)),
+            flat("Fit", self.fit),
+            None,
+            self.view_mode,
+            self.guides,
+        )
+        tools.setContentsMargins(8, 4, 10, 4)
+        viewport.addLayout(tools)
+        viewport.addWidget(self.view, 1)
+        self.caption = label("")
+        self.caption.setMinimumHeight(45)
+        self.caption.setWordWrap(True)
+        self.caption.setStyleSheet(
+            "background:#122c41;color:#dfedf7;padding:6px 12px;font-size:12px;"
+        )
+        viewport.addWidget(self.caption)
+        return vp
+
+    def properties_panel(self):
+        right = QWidget()
+        right.setMinimumWidth(288)
+        panel = QVBoxLayout(right)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.setSpacing(0)
+        self.side = QTabBar()
+        self.side.addTab("Properties")
+        self.side.addTab("Detector map")
+        panel.addWidget(self.side)
+        self.inspector = TraceInspector()
+        self.inspector.discard.clicked.connect(self.revert)
+        self.inspector.changed.connect(self.drafting)
+        self.inspector.applyRequested.connect(self.apply)
+        self.maps = MapPanel()
+        self.maps.sensorPicked.connect(self.pick_detector)
+        self.maps.pixelPicked.connect(self.pick_pixel)
+        self.right = QStackedWidget()
+        self.right.addWidget(self.inspector)
+        self.right.addWidget(self.maps)
+        self.side.currentChanged.connect(self.right.setCurrentIndex)
+        panel.addWidget(self.right, 1)
+        return right
+
+    def bench(self, tab):
+        if self.legacy is None or not self.legacy.isVisible():
+            self.legacy = Window()
+        self.legacy.tabs.setCurrentIndex(tab)
+        self.legacy.show()
+        self.legacy.raise_()
+        self.legacy.activateWindow()
+
+    def toggle_guides(self, on):
+        self.view.guides = on
+        self.view.update()
+
+    def fit(self):
+        self.view.orient(self.view.az, self.view.el)
+
+    def warn(self, message):
+        QMessageBox.warning(self, "Optical trace", str(message))
+
+    def dirty(self):
+        return self.inspector.pending or self.project != self.saved
+
+    def abandon(self):
+        return (
+            not self.dirty()
+            or QMessageBox.question(
+                self,
+                "Unsaved optical project",
+                "Discard unsaved changes?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            == QMessageBox.StandardButton.Yes
+        )
+
+    def closeEvent(self, event):
+        if not self.abandon() or (
+            self.legacy and self.legacy.isVisible() and not self.legacy.close()
+        ):
+            event.ignore()
+            return
+        self.jobs.shutdown()
+
+    def reset(self, project, filename=None):
+        self.history.clear()
+        self.reference = None
+        self.last_detector = None
+        self.saved = self.project = project
+        self.filename = filename
+        self.view.isometric()
+        self.refresh(project.parts[0].id if project.parts else None)
+
+    def blank(self):
+        if self.abandon():
+            self.reset(TraceProject())
+
+    def example(self):
+        if self.abandon():
+            self.reset(folded_project())
+
+    def open(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open optical project, scene or run", "", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            project = TraceProject.read(data)
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            IndexError,
+        ) as exc:
+            self.warn(f"Cannot open this file. {exc}\nThe current project is unchanged.")
+            return
+        if self.abandon():
+            self.reset(project, Path(path) if "format" in data else None)
+            if self.filename is None:
+                self.statusBar().showMessage(
+                    "Imported optical inputs only. Run & Trace to compute the measurements."
+                )
+
+    def write(self, path, data):
+        stream = QSaveFile(str(path))
+        payload = json.dumps(data, indent=2, allow_nan=False).encode()
+        if (
+            not stream.open(QIODevice.OpenModeFlag.WriteOnly)
+            or stream.write(payload) != len(payload)
+            or not stream.commit()
+        ):
+            self.warn(stream.errorString())
+            return False
+        return True
+
+    def save(self):
+        self.save_as(self.filename)
+
+    def save_as(self, path=None):
+        if not self.apply():
+            return
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save optical project",
+                str(self.filename or "optical-project.json"),
+                "JSON (*.json)",
+            )
+        if path and self.write(path, self.project.document()):
+            self.filename = Path(path)
+            self.saved = self.project
+            self.update_title()
+
+    def export(self):
+        if not self.result:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export exact trace report", "trace-result.json", "JSON (*.json)"
+        )
+        if path and self.result:
+            report = dict(self.result)
+            if self.reference:
+                report["baseline"] = json.loads(self.reference)
+            if self.write(path, report):
+                self.statusBar().showMessage("Trace snapshot and complete result exported.")
+
+    def update_title(self):
+        title = (
+            self.filename.stem
+            if self.filename
+            else ("Folded mirror" if self.saved == folded_project() else "Untitled")
+        )
+        text = title + ("  *" if self.dirty() else "")
+        self.title.setText(text)
+        self.setWindowTitle(f"{text}   /   VanePlan Optical trace")
+
+    def refresh(self, uid):
+        self.invalidate()
+        self.selection = uid
+        self.undo.setEnabled(bool(self.history))
+        self.view.parts = self.project.parts
+        s = self.project.settings
+        mode = "Gaussian TEM₀₀" if s.launch == "gaussian" else "Chief ray · point check"
+        count = "1 scramble" if s.replicates == 1 else f"{s.replicates} scrambles"
+        self.setup.setText(
+            f"{mode}\nOrder {s.order}  ·  {2**s.order:,} launches\n{count}  ·  Seed {s.seed}\nReflection cap   {s.max_specular}\nOne scatter generation"
+        )
+        self.items = {}
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
+            for cls, title in (
+                (optical.Laser, "SOURCE"),
+                (optical.Mirror, "MIRRORS"),
+                (optical.Detector, "DETECTORS"),
+                (optical.Absorber, "STOPS"),
+            ):
+                parts = [p for p in self.project.parts if isinstance(p.optic, cls)]
+                if not parts:
+                    continue
+                parent = QTreeWidgetItem(self.tree, [f"{title}    {len(parts)}"])
+                parent.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                parent.setForeground(0, QColor("#59728b"))
+                f = parent.font(0)
+                f.setPixelSize(10)
+                f.setBold(True)
+                parent.setFont(0, f)
+                for part in parts:
+                    item = QTreeWidgetItem(parent, [f"{part.id}   {part.name}"])
+                    item.setData(0, Qt.ItemDataRole.UserRole, part.id)
+                    item.setIcon(0, part_icon(cls))
+                    item.setToolTip(0, item.text(0))
+                    self.items[part.id] = item
+                parent.setExpanded(True)
+            self.add.menu().actions()[0].setEnabled(
+                not any(isinstance(p.optic, optical.Laser) for p in self.project.parts)
+            )
+        self.select(uid, force=True)
+        self.update_title()
+
+    def tree_selected(self, item):
+        if item and (uid := item.data(0, Qt.ItemDataRole.UserRole)):
+            self.select(uid)
+
+    def select(self, uid, force=False, paths=True):
+        if not force and self.inspector.pending and not self.apply():
+            with QSignalBlocker(self.tree):
+                self.tree.setCurrentItem(self.items.get(self.selection))
+            return
+        part = self.project.part(uid)
+        self.view.selection = self.selection = uid
+        with QSignalBlocker(self.tree):
+            self.tree.setCurrentItem(self.items.get(uid))
+        self.inspector.load(part)
+        self.copy.setEnabled(bool(part and not isinstance(part.optic, optical.Laser)))
+        self.remove.setEnabled(bool(part))
+        other = self.measure.currentData()
+        with QSignalBlocker(self.measure):
+            self.measure.clear()
+            self.measure.addItem("Select a target…", None)
+            for p in self.project.parts:
+                if p.id != uid:
+                    self.measure.addItem(f"{p.id}   {p.name}", p.id)
+            self.measure.setCurrentIndex(max(0, self.measure.findData(other)))
+        self.measurement()
+        if self.result and uid in self.result["detectors"]:
+            self.display_detector(uid, paths)
+        else:
+            self.side.setCurrentIndex(0)
+
+    def measurement(self):
+        a, b = self.project.part(self.selection), self.project.part(self.measure.currentData())
+        self.view.measure = None
+        if a and b:
+            x, r = optical_geometry(a.optic)
+            y, s = optical_geometry(b.optic)
+            angle = math.degrees(math.acos(np.clip(r[:, 2] @ s[:, 2], -1, 1)))
+            self.reading.setText(f"Centers   {np.linalg.norm(y-x):.6g} mm\nNormals   {angle:.5g}°")
+            self.view.measure = (a.optic, b.optic)
+        else:
+            self.reading.setText("Center distance and angle between normals")
+        self.view.update()
+
+    def remember(self):
+        self.history = (self.history + [(self.project, self.selection)])[-60:]
+
+    def commit(self, project, uid):
+        if project != self.project:
+            self.remember()
+            self.project = project
+        self.refresh(uid)
+
+    def apply(self):
+        if self.inspector.pending:
+            try:
+                part = self.inspector.value()
+                parts = tuple(part if old.id == part.id else old for old in self.project.parts)
+                project = replace(self.project, parts=parts)
+            except (ValueError, OverflowError) as exc:
+                self.warn(exc)
+                return False
+            # A tree click can commit the previous inspector. Keep the existing
+            # tree items alive throughout that mouse event.
+            if project != self.project:
+                self.remember()
+                self.project = project
+                self.view.parts = parts
+                item = self.items[part.id]
+                item.setText(0, f"{part.id}   {part.name}")
+                item.setToolTip(0, item.text(0))
+            self.undo.setEnabled(bool(self.history))
+            self.invalidate()
+            self.select(part.id, force=True)
+            self.update_title()
+        return True
+
+    def revert(self):
+        if self.inspector.pending:
+            self.inspector.load(self.project.part(self.selection))
+            self.invalidate()
+            self.undo.setEnabled(bool(self.history))
+            self.update_title()
+        elif self.history:
+            self.project, uid = self.history.pop()
+            self.refresh(uid)
+
+    def create(self, kind, duplicate=None):
+        if not self.apply():
+            return
+        defaults = {
+            optical.Laser: ("L", "Laser"),
+            optical.Mirror: ("M", "Mirror"),
+            optical.Detector: ("D", "Detector"),
+            optical.Absorber: ("B", "Black stop"),
+        }
+        prefix, name = defaults[kind]
+        index = 1
+        uid = prefix + "1" if kind == optical.Detector else prefix
+        while self.project.part(uid):
+            index += 1
+            uid = f"{prefix}{index}"
+        if duplicate:
+            obj = replace(duplicate.optic, id=uid)
+            name = duplicate.name + " copy"
+        elif kind == optical.Laser:
+            obj = optical.Laser(uid, pose((0, 0, 0), (0, 0, 0)))
+        elif kind == optical.Mirror:
+            obj = optical.Mirror(uid, pose((100, 0, 0), (180, 0, 0)), 15)
+        elif kind == optical.Detector:
+            obj = optical.Detector(uid, pose((100, 100, 0), (-90, 0, 0)), 10)
+        else:
+            obj = replace(
+                next(o for o in experiment(True).surfaces if isinstance(o, optical.Absorber)),
+                id=uid,
+            )
+        base = name[:72]
+        name = base
+        i = 1
+        while any(p.name == name for p in self.project.parts):
+            i += 1
+            name = f"{base} {i}"
+        self.commit(replace(self.project, parts=self.project.parts + (Part(name, obj),)), uid)
+        self.fit()
+
+    def duplicate(self):
+        if self.apply():
+            p = self.project.part(self.selection)
+            if p and not isinstance(p.optic, optical.Laser):
+                self.create(type(p.optic), p)
+                self.statusBar().showMessage(
+                    "Duplicate at the same position. Move it before tracing."
+                )
+
+    def delete(self):
+        parts = tuple(p for p in self.project.parts if p.id != self.selection)
+        self.commit(replace(self.project, parts=parts), parts[-1].id if parts else None)
+
+    def configure(self):
+        if not self.apply():
+            return
+        dialog = TraceOptions(self, self.project.settings)
+        if dialog.exec() and dialog.settings != self.project.settings:
+            self.commit(replace(self.project, settings=dialog.settings), self.selection)
+
+    def invalidate(self):
+        if self.jobs.current:
+            self.jobs.cancel()
+        self.activity.finish()
+        self.result = self.submitted = self.retry_job = None
+        self.results.run = self.results.baseline = None
+        self.results.families = []
+        self.results.hide()
+        self.maps.data = None
+        self.maps.map.load(None, 0, False)
+        self.side.setCurrentIndex(0)
+        self.side.setTabEnabled(1, False)
+        self.notice.hide()
+        self.run_button.setEnabled(True)
+        self.highlight(None, "")
+        self.statusBar().showMessage(
+            (f"Baseline {self.reference_id} saved   ·   " if self.reference else "")
+            + "Geometry only   ·   Run & Trace to calculate detector power."
+        )
+
+    def drafting(self):
+        self.invalidate()
+        self.undo.setEnabled(True)
+        self.statusBar().showMessage("Properties pending. Apply changes to update geometry.")
+        self.update_title()
+
+    def run(self):
+        if not self.apply() or self.jobs.current:
+            return
+        try:
+            job = self.project.job()
+        except ValueError as exc:
+            self.warn(exc)
+            return
+        self.invalidate()
+        self.submitted = job
+        self.run_button.setEnabled(False)
+        self.statusBar().showMessage(
+            "Trace running   ·   Editing the experiment discards this run."
+        )
+        self.jobs.submit(job)
+
+    def cancel(self):
+        self.retry_job = self.submitted
+        self.submitted = None
+        self.jobs.cancel()
+        self.activity.finish("Cancelled", "No partial results were applied.")
+        self.run_button.setEnabled(True)
+        self.statusBar().showMessage("Trace cancelled.")
+
+    def failed(self, job, error):
+        if job != self.submitted:
+            return
+        self.retry_job = job
+        self.submitted = None
+        self.activity.finish("Trace failed", error)
+        self.run_button.setEnabled(True)
+        self.statusBar().showMessage("Check the geometry and retry.")
+
+    def completed(self, job, report):
+        if job != self.submitted or self.inspector.pending or job != self.project.job():
+            return
+        if report["scene"] != json.loads(job.scene) or report["settings"] != asdict(job.settings):
+            self.failed(job, "The solver returned mismatched inputs.")
+            return
+        self.submitted = None
+        self.activity.finish()
+        self.run_button.setEnabled(True)
+        self.result = report
+        baseline = json.loads(self.reference) if self.reference else None
+        self.results.show_run(report, {p.id: p.name for p in self.project.parts}, baseline)
+        self.middle.setSizes([max(265, self.middle.height() - 211), 211])
+        self.side.setTabEnabled(1, bool(report["detectors"]))
+        if report["detectors"]:
+            uid = next(
+                k
+                for k in (self.selection, self.last_detector, self.results.uid)
+                if k in report["detectors"]
+            )
+            self.select(uid, force=True, paths=False)
+        else:
+            self.results.render()
+            self.highlight(None, "No detector selected.")
+        notes = list(report["diagnostics"])
+        if job.settings.replicates < 8:
+            notes.append(
+                "Use at least eight scrambles for uncertainty. SE is unavailable with one."
+            )
+        if notes:
+            self.notice.setText("   ·   ".join(notes))
+            self.notice.show()
+        self.statusBar().showMessage(
+            f"Complete   ·   Scene {report['scene_sha256'][:9]}   ·   {self.activity.elapsed.text()}   ·   Physical power only. Zero sampled hits cannot establish extinction."
+        )
+
+    def highlight(self, example, caption):
+        self.view.path = example
+        self.view.update()
+        self.view_mode.setText("RECORDED PATH" if example else "GEOMETRY")
+        self.caption.setText(
+            caption
+            or "Dashed axis = construction guide   ·   N = front normal\nDrag to orbit   /   Right-drag to pan   /   Scroll to zoom   /   Double-click to fit"
+        )
+
+    def pick_detector(self, uid):
+        if not self.result or uid not in self.result["detectors"]:
+            return
+        self.select(uid)
+
+    def display_detector(self, uid, paths):
+        self.last_detector = uid
+        self.results.uid = uid
+        self.results.pixel = None
+        self.maps.show_sensor(self.result, uid, None, self.results.names)
+        self.side.setCurrentIndex(1)
+        with QSignalBlocker(self.results.tabs):
+            self.results.tabs.setCurrentIndex(1 if paths else 2 if self.reference else 0)
+        self.results.render()
+        if not paths:
+            choices = [
+                f
+                for f in self.result["families"]
+                if f["path"][-1]["event"] == "detect" and f["path"][-1]["component"] == uid
+            ]
+            if choices:
+                self.results.highlight(max(choices, key=lambda f: f["power_w"]))
+            else:
+                self.highlight(None, "No sampled path reached this active face.")
+
+    def pick_pixel(self, pixel):
+        if self.result:
+            self.results.pixel = pixel
+            self.maps.map.pixel = pixel
+            self.maps.map.update()
+            self.maps.clear.setEnabled(pixel is not None)
+            self.maps.describe(pixel)
+            with QSignalBlocker(self.results.tabs):
+                self.results.tabs.setCurrentIndex(1)
+            self.results.render()
+
+    def capture(self):
+        if self.result:
+            self.reference = json.dumps(self.result, allow_nan=False)
+            self.reference_id = self.result["scene_sha256"][:9]
+            self.results.baseline = json.loads(self.reference)
+            self.results.pin.setText("Replace baseline")
+            self.results.tabs.setCurrentIndex(2)
+            self.results.render()
+
+
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    win = Window()
+    win = TraceWindow()
     win.show()
     if "--smoke-test" in sys.argv:
         app.processEvents()
-        win.scan()
+        win.run()
         from PySide6.QtCore import QDeadlineTimer
         from PySide6.QtTest import QTest
 
         deadline = QDeadlineTimer(90000)
+        while win.jobs.busy and not deadline.hasExpired():
+            QTest.qWait(20)
+        if not win.result or not win.result["detectors"]["D1"]["hits"]:
+            error = win.activity.message.text()
+            win.close()
+            raise RuntimeError(f"No optical trace result. {error}")
+        win.close()
+        win = Window()
+        win.show()
+        win.scan()
         while win.jobs.busy and not deadline.hasExpired():
             QTest.qWait(20)
         if not win.rows or not win.rows[0]["clear"]:
