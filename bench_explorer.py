@@ -1,10 +1,12 @@
-"""Interactive inspection of an existing baffle sweep. No simulation runs here."""
+"""Interactive inspection of completed baffle sweeps and optical trace results."""
 
 import math
 
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -14,6 +16,9 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QTabBar,
+    QTableWidget,
+    QTableWidgetItem,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -887,3 +892,507 @@ class Explorer(QWidget):
         self.view.update()
         self.pages.setCurrentIndex(int(enabled))
         self.preview.setText("Cancel preview" if enabled else "Preview in 3D")
+
+
+def watts(value):
+    """Format physical watts, preserving the distinction between power and counts."""
+    if value == 0:
+        return "0 W"
+    for factor, unit in [(1, "W"), (1e-3, "mW"), (1e-6, "µW"), (1e-9, "nW"), (1e-12, "pW")]:
+        if abs(value) >= factor:
+            return f"{value/factor:.6g} {unit}"
+    return f"{value:.4g} W"
+
+
+def with_error(estimate):
+    if not estimate["hits"]:
+        return "No hits"
+    se = estimate["standard_error_w"]
+    return watts(estimate["power_w"]) + ("   ± " + watts(se) if se is not None else "   SE n/a")
+
+
+def comparison_issue(before, after):
+    if not before:
+        return "Capture a baseline, add or edit a stop, then run again."
+    if (
+        before["settings"] != after["settings"]
+        or before["scramble_seeds"] != after["scramble_seeds"]
+        or before["engine_sha256"] != after["engine_sha256"]
+    ):
+        return (
+            "Settings or solver changed. Restore the baseline settings or capture a new baseline."
+        )
+
+    def instrument(run):
+        s = run["scene"]
+        return s["laser"], [o for o in s["surfaces"] if o["kind"] != "Absorber"]
+
+    if instrument(before) != instrument(after):
+        return "The laser, mirrors or detectors changed. Only stop changes can be compared."
+    if before["scene"] == after["scene"]:
+        return "Baseline captured. Add or edit a stop and retrace."
+    if any(
+        run["accounting"]["sinks"][key]["power_w"]
+        for run in (before, after)
+        for key in ("specular_limit", "scatter_limit")
+    ):
+        return "Truncated power in one or both runs. Review the ledger before comparing."
+    return ""
+
+
+def paired_change(before, after, scatter):
+    """Return throughput or reduction and first-order SE of a paired ratio of means."""
+    a, b = (np.asarray(layer["replicate_w"]) for layer in (before, after))
+    if not a.mean() or not b.mean():
+        return "Unresolved · no hits"
+    if len(a) > 1 and a.mean() <= 2 * a.std(ddof=1) / math.sqrt(len(a)):
+        return "Weak baseline · refine"
+    ratio = b.mean() / a.mean()
+    value = 1 - ratio if scatter else ratio
+    if len(a) == 1:
+        return f"{value:.3%}   SE n/a"
+    se = (b - ratio * a).std(ddof=1) / (math.sqrt(len(a)) * a.mean())
+    return f"{value:.3%}   ± {100*se:.3g} pp"
+
+
+class DetectorMap(QWidget):
+    """The sensor's U/V axes are independent of the current viewport projection."""
+
+    picked = Signal(object)
+    hovered = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.setMouseTracking(True)
+        self.setMinimumSize(178, 118)
+        self.setMaximumHeight(345)
+        self.pixel = None
+        self.layer = None
+        self.density = False
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setAccessibleName("Detector pixel map, U right and V up")
+
+    def load(self, detector, radius, density):
+        self.layer = detector
+        self.radius = radius
+        self.density = density
+        if not detector:
+            self.update()
+            return
+        # Null irradiance is outside the disk and clipped during painting.
+        z = (
+            np.nan_to_num(np.asarray(detector["irradiance_w_m2"], float))
+            if density
+            else np.asarray(detector["pixel_w"])
+        )
+        self.peak = float(z.max())
+        self.n = len(z)
+        normalized = z / self.peak if self.peak else z
+        palette = np.array(
+            [[15, 34, 58], [27, 83, 129], [10, 144, 149], [97, 202, 163], [255, 227, 113]]
+        )
+        levels = normalized * (len(palette) - 1)
+        low = np.minimum(levels.astype(int), len(palette) - 2)
+        rgb = palette[low] + (levels - low)[..., None] * (palette[low + 1] - palette[low])
+        pixels = np.ascontiguousarray(rgb[::-1], dtype=np.uint8)
+        self.image = QImage(
+            pixels.data, self.n, self.n, 3 * self.n, QImage.Format.Format_RGB888
+        ).copy()
+        self.update()
+
+    def square(self):
+        side = min(self.width() - 54, self.height() - 48)
+        return QRectF((self.width() - side) / 2, 21, side, side)
+
+    def cell(self, point):
+        if not self.layer:
+            return None
+        rect = self.square()
+        x = (point.x() - rect.x()) / rect.width()
+        y = (rect.bottom() - point.y()) / rect.height()
+        if (x - 0.5) ** 2 + (y - 0.5) ** 2 > 0.25:
+            return None
+        return min(self.n - 1, int(y * self.n)), min(self.n - 1, int(x * self.n))
+
+    def mousePressEvent(self, event):
+        self.picked.emit(self.cell(event.position()))
+
+    def mouseMoveEvent(self, event):
+        self.hovered.emit(self.cell(event.position()))
+
+    def leaveEvent(self, event):
+        self.hovered.emit(None)
+
+    def paintEvent(self, event):
+        if not self.layer:
+            return
+        p = QPainter(self)
+        try:
+            r = self.square()
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            path = QPainterPath()
+            path.addEllipse(r)
+            p.setClipPath(path)
+            p.drawImage(r, self.image)
+            step = r.width() / self.n
+            if step >= 7:
+                p.setPen(QPen(QColor("#407fa3bb"), 0.6))
+                for i in range(1, self.n):
+                    x, y = r.left() + step * i, r.top() + step * i
+                    p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+                    p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setClipping(False)
+            if self.pixel is not None:
+                v, u = self.pixel
+                rect = QRectF(r.left() + u * step, r.bottom() - (v + 1) * step, step, step)
+                for color, width in (("#071427", 4), ("#ffffff", 2)):
+                    p.setPen(QPen(QColor(color), width))
+                    p.drawRect(rect)
+                if step < 5:
+                    p.drawEllipse(rect.center(), 5, 5)
+            p.setPen(QColor(INK))
+            p.drawText(QRectF(0, 0, self.width(), 19), CENTER, "+V")
+            p.drawText(QRectF(r.right() + 2, r.center().y() - 10, 25, 20), CENTER, "+U")
+            p.drawText(
+                QRectF(0, r.bottom() + 2, self.width(), 23),
+                CENTER,
+                f"Ø {2*self.radius:g} mm   ·   {self.n} × {self.n} pixels",
+            )
+        finally:
+            p.end()
+
+
+class MapPanel(QWidget):
+    sensorPicked = Signal(str)
+    pixelPicked = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 9, 12, 10)
+        layout.setSpacing(6)
+        self.sensor = QComboBox()
+        self.sensor.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.sensor.setAccessibleName("Detector")
+        self.units = QComboBox()
+        self.units.addItems(["W / pixel", "W / m²"])
+        self.units.setAccessibleName("Map units")
+        header = QHBoxLayout()
+        header.addWidget(self.sensor, 1)
+        header.addWidget(self.units)
+        layout.addLayout(header)
+        self.map = DetectorMap()
+        layout.addWidget(self.map, 1)
+        self.scale = QLabel()
+        self.scale.setAlignment(CENTER)
+        layout.addWidget(self.scale)
+        self.readout = QLabel()
+        self.readout.setWordWrap(True)
+        self.readout.setMinimumHeight(44)
+        self.readout.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.readout)
+        self.clear = QPushButton("Clear pixel filter")
+        layout.addWidget(self.clear)
+        self.clear.clicked.connect(lambda: self.pixelPicked.emit(None))
+        self.map.picked.connect(self.pixelPicked)
+        self.map.hovered.connect(self.describe)
+        self.units.currentIndexChanged.connect(self.render)
+        self.sensor.currentIndexChanged.connect(
+            lambda: self.sensorPicked.emit(self.sensor.currentData())
+        )
+        self.data = None
+
+    def show_sensor(self, run, uid, pixel, names):
+        self.data = run["detectors"][uid]
+        with QSignalBlocker(self.sensor):
+            self.sensor.clear()
+            for id_ in run["detectors"]:
+                self.sensor.addItem(f"{id_}  ·  {names[id_]}", id_)
+            self.sensor.setCurrentIndex(self.sensor.findData(uid))
+        self.radius = next(o["radius_mm"] for o in run["scene"]["surfaces"] if o["id"] == uid)
+        self.map.pixel = pixel
+        self.clear.setEnabled(pixel is not None)
+        self.render()
+
+    def render(self):
+        if not self.data:
+            return
+        density = self.units.currentIndex() == 1
+        self.map.load(self.data, self.radius, density)
+        maximum = f"{self.map.peak:.4g} W/m²" if density else watts(self.map.peak) + "/pixel"
+        self.scale.setText(
+            "0  &nbsp; "
+            + "".join(
+                f'<span style="background:{color}">&nbsp;&nbsp;&nbsp;&nbsp;</span>'
+                for color in ("#0f223a", "#1b5381", "#0a9095", "#61caa3", "#ffe371")
+            )
+            + " &nbsp; "
+            + maximum
+        )
+        self.describe(None)
+
+    def describe(self, pixel):
+        if not self.data:
+            return
+        pixel = pixel or self.map.pixel
+        if pixel is None:
+            self.readout.setText(
+                "Hover for power and active area. Click a pixel to filter path families."
+                if self.data["hits"]
+                else "No sampled hits. Zero light is not established."
+            )
+            return
+        v, u = pixel
+        power = self.data["pixel_w"][v][u]
+        area = self.data["area_m2"][v][u]
+        if area:
+            density = self.data["irradiance_w_m2"][v][u]
+            self.readout.setText(
+                f"U {u}   V {v}   ·   {watts(power)} / pixel\n{density:.5g} W/m²   ·   {area*1e6:.5g} mm² active"
+            )
+
+
+class TraceResults(QWidget):
+    """The detector list, map and family table all reference one completed run."""
+
+    detectorPicked = Signal(str)
+    pathPicked = Signal(object, str)
+    capture = Signal()
+    export = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(174)
+        self.run = self.baseline = None
+        self.uid = self.pixel = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 4, 10, 5)
+        layout.setSpacing(3)
+        bar = QHBoxLayout()
+        self.tabs = QTabBar()
+        for title in ("Detectors", "Paths", "Compare", "Power ledger"):
+            self.tabs.addTab(title)
+        bar.addWidget(self.tabs)
+        bar.addStretch()
+        self.pin = QPushButton("Capture baseline")
+        self.save = QPushButton("Export run…")
+        self.pin.clicked.connect(self.capture)
+        self.save.clicked.connect(self.export)
+        bar.addWidget(self.pin)
+        bar.addWidget(self.save)
+        layout.addLayout(bar)
+        self.info = QLabel()
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.info.setWordWrap(True)
+        self.info.setStyleSheet("color:#34526a;padding:3px")
+        layout.addWidget(self.info)
+        self.table = QTableWidget()
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(28)
+        layout.addWidget(self.table, 1)
+        self.tabs.currentChanged.connect(self.render)
+        # Click (including on the current row) or Enter opens a detector.
+        # Never rebuild the table in the middle of a mouse-press selection.
+        self.table.cellClicked.connect(self.open_detector)
+        self.table.cellActivated.connect(self.open_detector)
+        self.table.itemSelectionChanged.connect(self.pick)
+        self.hide()
+
+    def rows(self, heads, rows, widths):
+        t = self.table
+        with QSignalBlocker(t):
+            t.clear()
+            t.setRowCount(len(rows))
+            t.setColumnCount(len(heads))
+            t.setHorizontalHeaderLabels(heads)
+            for i, row in enumerate(rows):
+                for j, cell in enumerate(row):
+                    item = QTableWidgetItem(str(cell))
+                    item.setToolTip(str(cell))
+                    if j or self.tabs.currentIndex() == 3:
+                        item.setTextAlignment(CENTER)
+                    t.setItem(i, j, item)
+            for j, width in enumerate(widths):
+                header = t.horizontalHeader()
+                header.setSectionResizeMode(
+                    j,
+                    QHeaderView.ResizeMode.Interactive if width else QHeaderView.ResizeMode.Stretch,
+                )
+                if width:
+                    t.setColumnWidth(j, width)
+            if self.tabs.currentIndex() == 0 and self.uid:
+                t.selectRow(list(self.run["detectors"]).index(self.uid))
+            elif self.tabs.currentIndex() == 1 and rows:
+                t.selectRow(0)
+        if self.tabs.currentIndex() == 1:
+            self.pick()
+
+    def open_detector(self, i, column):
+        if self.run and self.tabs.currentIndex() == 0:
+            self.detectorPicked.emit(list(self.run["detectors"])[i])
+
+    def pick(self):
+        i = self.table.currentRow()
+        if self.run and self.tabs.currentIndex() == 1 and 0 <= i < len(self.families):
+            self.highlight(self.families[i])
+
+    def highlight(self, family):
+        examples = family["examples"]
+        pixel = list(self.pixel) if self.pixel is not None else None
+        sample = next(
+            (x for x in examples if x.get("pixel_vu") == pixel), examples[0] if examples else None
+        )
+        if not sample:
+            self.pathPicked.emit(None, "No retained example for this family.")
+            return
+        steps = sample["steps"]
+        route = "   →   ".join(f'{s["component"]}  {s["event"].capitalize()}' for s in steps)
+        v, u = sample["pixel_vu"]
+        mismatch = pixel is not None and [v, u] != pixel
+        caption = f"Family example   ·   {sample['path_length_mm']:.5g} mm   ·   U {u} V {v}"
+        if mismatch:
+            caption += "   ·   Different pixel from selection"
+        self.pathPicked.emit(sample, route + "\n" + caption)
+
+    def render(self):
+        if not self.run:
+            return
+        tab = self.tabs.currentIndex()
+        detectors = self.run["detectors"]
+        self.tabs.setTabEnabled(1, bool(detectors))
+        if tab == 0:
+            self.info.setText(
+                "Mean power ± 1 SE across scrambles. No hits or one scramble gives no SE. Click a detector for paths."
+                if detectors
+                else "No detectors. Add a terminating detector to measure incident power."
+            )
+            self.rows(
+                ["Detector", "Total", "Unscattered", "First scatter", "Hits"],
+                [
+                    (
+                        f"{k}   {self.names[k]}",
+                        with_error(d),
+                        *(with_error(s) for s in d["by_scatter_order"]),
+                        f'{d["hits"]:,}',
+                    )
+                    for k, d in detectors.items()
+                ],
+                [0, 0, 0, 0, 84],
+            )
+        elif tab == 1:
+            d = detectors[self.uid]
+
+            def path_string(f):
+                return " → ".join(
+                    step["component"]
+                    + (
+                        " · " + step["face"] + " " + step["event"]
+                        if step["event"] in ("lambertian", "specular")
+                        else ""
+                    )
+                    for step in f["path"]
+                )
+
+            pixel = self.pixel
+            index = None
+            title = f"{self.uid}   /   {self.names[self.uid]}   ·   {with_error(d)} total"
+            if pixel is not None:
+                v, u = pixel
+                index = str(v * len(d["pixel_w"]) + u)
+                title += f"    |    Pixel U {u} V {v}   ·   {watts(d['pixel_w'][v][u])}"
+            self.families = [
+                f
+                for f in self.run["families"]
+                if f["path"][-1]["event"] == "detect"
+                and f["path"][-1]["component"] == self.uid
+                and (index is None or index in f["pixel_w_by_index"])
+            ]
+            self.families.sort(
+                key=lambda f: f["power_w"] if index is None else f["pixel_w_by_index"][index],
+                reverse=True,
+            )
+            if not self.families:
+                title += "   ·   No sampled contribution. Extinction is unproven."
+                self.pathPicked.emit(None, "No recorded path for this selection.")
+            self.info.setText(title)
+            self.rows(
+                ["Ordered surfaces", "Specular", "Scatter", "Family power", "In pixel", "Branches"],
+                [
+                    (
+                        path_string(f),
+                        f["specular_count"],
+                        f["scatter_order"],
+                        watts(f["power_w"]),
+                        watts(f["pixel_w_by_index"][index]) if index is not None else "—",
+                        f'{f["branches"]:,}',
+                    )
+                    for f in self.families
+                ],
+                [0, 75, 68, 124, 104, 96],
+            )
+        elif tab == 2:
+            before = self.baseline
+            issue = comparison_issue(before, self.run)
+            meta = (
+                f"Baseline {before['scene_sha256'][:9]}   /   Current {self.run['scene_sha256'][:9]}    ·    "
+                if before
+                else ""
+            )
+            self.info.setText(
+                meta
+                + (
+                    issue
+                    or "Paired ± 1 SE in percentage points (pp). Zero spread cannot exclude missed paths."
+                )
+            )
+            rows = []
+            if not issue:
+                for uid, d in detectors.items():
+                    a = before["detectors"][uid]["by_scatter_order"]
+                    b = d["by_scatter_order"]
+                    for k, signal in enumerate(("Unscattered throughput", "Scatter reduction")):
+                        rows.append(
+                            (
+                                uid,
+                                signal,
+                                with_error(a[k]),
+                                with_error(b[k]),
+                                paired_change(a[k], b[k], k),
+                            )
+                        )
+            self.rows(
+                ["ID", "Relative to baseline", "Baseline", "Current", "Paired comparison"],
+                rows,
+                [53, 180, 0, 0, 198],
+            )
+        else:
+            acc = self.run["accounting"]
+            self.info.setText(
+                f"Emitted {watts(acc['emitted_w'])}    ·    Max |residual| {watts(max(map(abs,acc['residual_w'])))}    ·    Each branch ends in one sink."
+            )
+            self.rows(
+                ["Detected", "Absorbed", "Escaped", "Specular limit", "Scatter limit"],
+                [
+                    [
+                        watts(acc["sinks"][key]["power_w"])
+                        for key in ("detect", "absorb", "escape", "specular_limit", "scatter_limit")
+                    ]
+                ],
+                [0] * 5,
+            )
+
+    def show_run(self, run, names, baseline):
+        self.run, self.names, self.baseline = run, names, baseline
+        self.pin.setText("Replace baseline" if baseline else "Capture baseline")
+        self.uid = next(iter(run["detectors"]), None)
+        self.pixel = None
+        with QSignalBlocker(self.tabs):
+            self.tabs.setCurrentIndex(2 if baseline else 0)
+        self.show()

@@ -9,6 +9,9 @@ from time import monotonic
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
 
+import optical_trace as optical
+from bench import Plate
+
 
 @dataclass(frozen=True)
 class Grid:
@@ -81,7 +84,7 @@ class Simulation(QObject):
         self.started = monotonic()
         self.number += 1
         # Coalesce rapid edits before starting an analysis. Explicit sweeps start immediately.
-        self.delay.start(0 if job.grid else 80)
+        self.delay.start(80 if isinstance(job, Job) and not job.grid else 0)
         self.changed.emit()
 
     def advance(self):
@@ -241,13 +244,20 @@ class Activity(QWidget):
             stage = "Stopping previous calculation"
         elif self.jobs.sent is None:
             stage = "Preparing solver"
+        elif isinstance(job, TraceJob):
+            stage = "Tracing physical paths"
         elif job.grid:
             stage = f"Computing  ·  {len(job.grid.angles)} angles  ·  {len(job.grid.scales)} scales"
         else:
             stage = "Computing clearance and receiver power"
-        if self.queued and not job.grid:
-            stage += "  ·  Sweep queued"
-        self.message.setText(f"{stage}  ·  {2**job.order:,} samples per pair")
+        if isinstance(job, TraceJob):
+            s = job.settings
+            workload = f"{s.replicates} scrambles × {2**s.order:,} launches"
+        else:
+            if self.queued and not job.grid:
+                stage += "  ·  Sweep queued"
+            workload = f"{2**job.order:,} samples per pair"
+        self.message.setText(f"{stage}  ·  {workload}")
         self.again.hide()
         self.stop.show()
         self.progress.show()
@@ -264,3 +274,160 @@ class Activity(QWidget):
         self.title.setText(title)
         self.message.setText(detail)
         self.setVisible(bool(title))
+
+
+@dataclass(frozen=True)
+class TraceJob:
+    scene: str
+    settings: optical.Settings
+    title = "Optical trace"
+
+
+@dataclass(frozen=True)
+class Part:
+    """The editable name never becomes a physics ID."""
+
+    name: str
+    optic: optical.Laser | optical.Mirror | optical.Detector | optical.Absorber
+
+    @property
+    def id(self):
+        return self.optic.id
+
+
+PROJECT_FORMAT = "vaneplan.desktop-trace/1"
+
+
+@dataclass(frozen=True)
+class TraceProject:
+    parts: tuple[Part, ...] = ()
+    settings: optical.Settings = optical.Settings()
+
+    def __post_init__(self):
+        if len({p.id for p in self.parts}) != len(self.parts):
+            raise ValueError("Component IDs must be unique.")
+        if len({p.name for p in self.parts}) != len(self.parts):
+            raise ValueError("Give each component a different name.")
+        if sum(isinstance(p.optic, optical.Laser) for p in self.parts) > 1:
+            raise ValueError("Optical trace supports a single laser.")
+        for part in self.parts:
+            if not isinstance(part.name, str) or not part.name.strip() or len(part.name) > 80:
+                raise ValueError("Use component names of 1 to 80 characters.")
+            if isinstance(part.optic, optical.Absorber):
+                plate = part.optic.plate
+                if (
+                    type(plate) is not Plate
+                    or plate.outline != "ellipse"
+                    or plate.outer[0] != plate.outer[1]
+                    or plate.opening != "ellipse"
+                    or plate.hole[0] != plate.hole[1]
+                ):
+                    raise ValueError(
+                        "Only circular Plate stops with circular openings are editable."
+                    )
+                if abs(plate.el) > 90:
+                    raise ValueError("Stop elevation must be between −90° and +90°.")
+
+    def part(self, uid):
+        return next((p for p in self.parts if p.id == uid), None)
+
+    def inputs(self):
+        laser = None
+        surfaces = []
+        for part in self.parts:
+            obj = part.optic
+            if isinstance(obj, optical.Laser):
+                laser = asdict(obj)
+            else:
+                surfaces.append(dict(kind=type(obj).__name__, **asdict(obj)))
+        return dict(
+            model=optical.MODEL, laser=laser, surfaces=sorted(surfaces, key=lambda d: d["id"])
+        )
+
+    def job(self):
+        scene = self.inputs()
+        if scene["laser"] is None:
+            raise ValueError("Add a TEM₀₀ laser before tracing.")
+        optical.scene_from_snapshot(scene)
+        return TraceJob(json.dumps(scene, allow_nan=False), self.settings)
+
+    def document(self):
+        scene = self.inputs()
+        doc = dict(
+            format=PROJECT_FORMAT,
+            settings=asdict(self.settings),
+            components=[dict(id=p.id, name=p.name) for p in self.parts],
+        )
+        if scene["laser"] is None:
+            doc["draft_surfaces"] = scene["surfaces"]
+        else:
+            doc["scene"] = scene
+        return doc
+
+    @classmethod
+    def read(cls, data):
+        """Read projects, snapshots and individual run reports. Never adopt external results."""
+        if not isinstance(data, dict):
+            raise ValueError("Expected a VanePlan JSON object.")
+        if data.get("baffles"):
+            raise ValueError(
+                "Profile baffles are headless only. Use the bench CLI to inspect this file."
+            )
+        if "schema" in data or "design" in data:
+            raise ValueError(
+                "Use the Beam clearance or Prescribed diffuse transfer workspace to open legacy files. Optical trace requires an explicit laser."
+            )
+        if "format" in data and data["format"] != PROJECT_FORMAT:
+            raise ValueError("Unsupported optical project version.")
+        project = data.get("format") == PROJECT_FORMAT
+        draft = project and "draft_surfaces" in data
+        if project:
+            expected = {"format", "settings", "components", "draft_surfaces" if draft else "scene"}
+            if set(data) != expected:
+                raise ValueError("Unknown or missing project fields.")
+        if draft:
+            # The public decoder requires one laser. A validation-only sentinel is
+            # discarded immediately and never enters a project, job or saved file.
+            surfaces = data["draft_surfaces"]
+            uid = "_draft_"
+            while any(o["id"] == uid for o in surfaces):
+                uid += "_"
+            sentinel = optical.Laser(uid, optical.Frame((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+            snapshot = dict(model=optical.MODEL, laser=asdict(sentinel), surfaces=surfaces)
+        else:
+            snapshot = data.get("scene", data)
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("model") != optical.MODEL
+            or data.get("model", optical.MODEL) != optical.MODEL
+        ):
+            raise ValueError(
+                "Expected an optical project, a single optical trace report or a supported scene snapshot."
+            )
+        for obj in snapshot["surfaces"]:
+            if (
+                obj.get("kind") not in {"Mirror", "Detector", "Absorber"}
+                or obj.get("kind") == "Absorber"
+                and set(obj) != {"kind", "id", "plate"}
+                or "profile" in obj
+                or "profile" in obj.get("plate", {})
+            ):
+                raise ValueError(
+                    "Profile absorbers and unknown surfaces cannot be edited here. Only circular Plate stops are supported. Use the headless engine for this file."
+                )
+        scene = optical.scene_from_snapshot(snapshot)
+        settings = (
+            optical.Settings(**data["settings"])
+            if project or "settings" in data
+            else optical.Settings()
+        )
+        objects = {o.id: o for o in scene.surfaces}
+        if not draft:
+            objects = {scene.laser.id: scene.laser, **objects}
+        if project:
+            parts = tuple(Part(entry["name"], objects[entry["id"]]) for entry in data["components"])
+            if len(parts) != len(objects):
+                raise ValueError("Project component list does not match the scene.")
+        else:
+            parts = tuple(Part(key, obj) for key, obj in objects.items())
+        return cls(parts, settings)

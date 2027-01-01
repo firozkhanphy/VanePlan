@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+import optical_trace as optical
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
@@ -306,3 +307,310 @@ class View(QWidget):
         for dx in (x, w - 22):
             p.drawLine(QPointF(dx, h - 23), QPointF(dx, h - 15))
         text(x, h - 27, f"{step:g} mm")
+
+
+def optical_geometry(obj):
+    """World center and U, V, N columns for both optical frames and legacy Plates."""
+    if isinstance(obj, optical.Absorber):
+        return np.asarray(obj.plate.center), obj.plate.axes
+    f = obj.frame
+    return np.asarray(f.center_mm), np.column_stack((f.u, f.v, f.normal))
+
+
+def optical_color(obj):
+    return {
+        optical.Laser: "#40e1bf",
+        optical.Mirror: "#a4c5ff",
+        optical.Detector: "#f4c572",
+        optical.Absorber: "#a4b4c6",
+    }[type(obj)]
+
+
+class TraceView(View):
+    """Orthographic scene with pickable geometry and a single recorded path overlay."""
+
+    selected = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(320, 183)
+        self.parts = ()
+        self.path = None
+        self.targets = []
+        self.guides = True
+        self.measure = None
+        self.isometric()
+
+    def isometric(self):
+        self.orient(-73, 42)
+
+    def mouseReleaseEvent(self, event):
+        self.drag = None
+        if not self.moved and event.button() == Qt.MouseButton.LeftButton:
+            for uid, region in reversed(self.targets):
+                if region.contains(event.position()):
+                    self.selected.emit(uid)
+                    return
+
+    def paint(self, p):
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor("#0c1c2c"))
+        w, h = self.width(), self.height()
+        projection = frame(self.az, self.el)[:, :2] * [1, -1]
+        objects = []
+        points = []
+        theta = np.linspace(0, 2 * np.pi, 81)
+        for part in self.parts:
+            obj = part.optic
+            center, axes = optical_geometry(obj)
+            if isinstance(obj, optical.Laser):
+                radius = obj.radius_mm(0)
+            elif isinstance(obj, optical.Absorber):
+                radius = obj.plate.outer[0]
+            else:
+                radius = obj.radius_mm
+            ring = np.outer(np.cos(theta), axes[:, 0]) + np.outer(np.sin(theta), axes[:, 1])
+            thickness = obj.plate.thickness if isinstance(obj, optical.Absorber) else 0
+            rims = [
+                center + radius * ring + offset * axes[:, 2]
+                for offset in ([-thickness / 2, thickness / 2] if thickness else [0])
+            ]
+            for rim in rims:
+                points.extend(rim)
+            objects.append((part, center, axes, ring, rims))
+        xyz = np.array(points or [[0, 0, 0], [100, 80, 40]])
+        projected = xyz @ projection
+        mid = (projected.max(axis=0) + projected.min(axis=0)) / 2
+        span = np.ptp(projected, axis=0)
+        scale = (
+            min((w - 150) / max(30, span[0]), max(h - 125, h * 0.57) / max(30, span[1])) * self.zoom
+        )
+        origin = QPointF(w / 2, h / 2) + self.pan
+
+        def xy(pt):
+            return origin + QPointF(*((np.asarray(pt) @ projection - mid) * scale))
+
+        def pen(color, width=1, style=Qt.PenStyle.SolidLine):
+            p.setPen(QPen(QColor(color), width, style, Qt.PenCapStyle.RoundCap))
+
+        def font(size=11, bold=False):
+            f = QFont(p.font())
+            f.setPixelSize(size)
+            f.setBold(bold)
+            p.setFont(f)
+
+        def text(x, y, value, color=PALE, size=11, bold=False):
+            font(size, bold)
+            pen(color)
+            p.drawText(QPointF(x, y), value)
+
+        def arrow(a, b, color, width=1.5, position=1.0, dash=False):
+            d = b - a
+            length = math.hypot(d.x(), d.y())
+            if length < 3:
+                return
+            pen(color, width, Qt.PenStyle.DashLine if dash else Qt.PenStyle.SolidLine)
+            p.drawLine(a, b)
+            u = d / length
+            v = QPointF(-u.y(), u.x())
+            tip = a + d * position
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(color))
+            size = min(10 if width > 2 else 7, length * 0.5)
+            p.drawPolygon(
+                QPolygonF([tip, tip - u * size + v * size * 0.48, tip - u * size - v * size * 0.48])
+            )
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+        # A construction grid in the world XY plane, kept separate from ray geometry.
+        step = 10 ** math.floor(math.log10(65 / scale))
+        if step * scale < 15:
+            step *= 5
+        elif step * scale < 28:
+            step *= 2
+        base = np.round(xyz.mean(axis=0) / step) * step
+        base[2] = 0
+        if abs(self.el) > 4:
+            for i in range(-50, 51):
+                pen("#213b50" if i % 5 == 0 else "#152e42", 0.8)
+                for axis in (0, 1):
+                    q = base.copy()
+                    q[axis] += step * i
+                    shift = np.zeros(3)
+                    shift[1 - axis] = step * 60
+                    p.drawLine(xy(q - shift), xy(q + shift))
+        self.targets = []
+        if not objects:
+            text(w / 2 - 91, h / 2 - 6, "Empty optical bench", "#e9f4fc", 17, True)
+            text(w / 2 - 128, h / 2 + 20, "Choose + Add to place your first component.", PALE, 12)
+        labels = []
+        occupied = []
+        for part, center, axes, ring, rims in objects:
+            obj = part.optic
+            c = xy(center)
+            color = optical_color(obj)
+            active = part.id == self.selection
+            hit = QPainterPath()
+            hit.addEllipse(c, 12, 12)
+            if isinstance(obj, optical.Absorber) and len(rims) == 2:
+                for i in range(0, 80, 4):
+                    pen("#607d98")
+                    p.drawLine(xy(rims[0][i]), xy(rims[1][i]))
+            for rim in rims:
+                shape = QPainterPath()
+                shape.addPolygon(QPolygonF([xy(q) for q in rim]))
+                shape.closeSubpath()
+                hit = hit.united(shape)
+                if isinstance(obj, optical.Absorber):
+                    bore = rim + ring * (obj.plate.hole[0] - obj.plate.outer[0])
+                    shape.addPolygon(QPolygonF([xy(q) for q in bore]))
+                    shape.closeSubpath()
+                pen(color, 2 if active else 1.4)
+                fill = QColor(color)
+                fill.setAlpha(100 if isinstance(obj, optical.Mirror) else 55)
+                p.fillPath(shape, fill)
+                p.drawPath(shape)
+                if isinstance(obj, (optical.Detector, optical.Mirror)):
+                    p.save()
+                    p.setClipPath(shape)
+                    pen("#8093b6d2" if isinstance(obj, optical.Mirror) else "#78f7c36e", 0.8)
+                    radius = obj.radius_mm
+                    count = min(obj.pixels, 16) if isinstance(obj, optical.Detector) else 9
+                    for j in range(1, count):
+                        for axis in range(2 if isinstance(obj, optical.Detector) else 1):
+                            v = center + axes[:, axis] * radius * (2 * j / count - 1)
+                            dv = radius * axes[:, 1 - axis]
+                            p.drawLine(xy(v - dv), xy(v + dv))
+                    p.restore()
+            if isinstance(obj, optical.Laser):
+                pen(color, 1.3)
+                p.drawEllipse(c, 8, 8)
+                if self.guides and not self.path:
+                    # Only extend the source axis. No inferred reflections or connections.
+                    reach = max([float((q - center) @ axes[:, 2]) for _, q, *_ in objects] + [25.0])
+                    arrow(c, xy(center + axes[:, 2] * reach), color, 1.6, 0.67, True)
+            if (
+                not active
+                and (self.guides or isinstance(obj, optical.Laser))
+                and not (self.path and isinstance(obj, optical.Absorber))
+            ):
+                arrow(c, xy(center + axes[:, 2] * 32 / scale), color, 1.8)
+            if active and self.guides:
+                # A detector normal often coincides with the ray itself. Move the
+                # selected frame into a separate key when inspecting a path.
+                root = QPointF(63, 80) if self.path else c
+                if self.path:
+                    text(
+                        14,
+                        37,
+                        p.fontMetrics().elidedText(part.id, Qt.TextElideMode.ElideRight, 70)
+                        + "   /   local",
+                        color,
+                        11,
+                        True,
+                    )
+                    occupied.append(QRectF(8, 24, 114, 106))
+                for j, name in enumerate(("U", "V", "N")):
+                    tip = root + QPointF(*(axes[:, j] @ projection)) * 45
+                    if (tip - root).manhattanLength() > 12:
+                        arrow(root, tip, "#edf7ff" if j < 2 else color, 1.5)
+                        text(
+                            tip.x() + 5, tip.y() + 3, name, "#edf7ff" if j < 2 else color, 10, True
+                        )
+                        occupied.append(QRectF(tip.x(), tip.y() - 10, 17, 18))
+            pen(color, 1.5)
+            p.setBrush(QColor("#0c1c2c"))
+            p.drawEllipse(c, 3, 3)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if active:
+                pen("#e5f7ff", 1, Qt.PenStyle.DashLine)
+                distance = max(
+                    math.hypot((xy(q) - c).x(), (xy(q) - c).y()) for rim in rims for q in rim
+                )
+                rr = min(max(16, distance + 7), max(w, h))
+                p.drawEllipse(c, rr, rr)
+            boundary = hit.boundingRect().adjusted(-4, -4, 4, 4)
+            occupied.append(boundary)
+            labels.append((part, c, color, active, boundary))
+            self.targets.append((part.id, hit))
+        if self.measure:
+            a, b = [xy(optical_geometry(o)[0]) for o in self.measure]
+            pen("#f1f3fc", 1.3, Qt.PenStyle.DotLine)
+            p.drawLine(a, b)
+        if self.path:
+            color = TEAL
+            steps = self.path["steps"]
+            for prev, nxt in zip(steps, steps[1:]):
+                if nxt["position_mm"] is None:
+                    continue
+                if prev["event"] == "lambertian":
+                    color = AMBER
+                a, b = (xy(x["position_mm"]) for x in (prev, nxt))
+                for fraction in np.linspace(0, 1, 25):
+                    q = a + (b - a) * float(fraction)
+                    occupied.append(QRectF(q.x() - 4, q.y() - 4, 8, 8))
+                pen("#64050e19", 7)
+                p.drawLine(a, b)
+                pen("#395ad9be" if color == TEAL else "#3affbe67", 5)
+                p.drawLine(a, b)
+                arrow(a, b, color, 2.4, 0.58)
+                p.setBrush(QColor(color))
+                pen("#0c1c2c", 1.3)
+                p.drawEllipse(b, 4, 4)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+        # Try label locations around the projected silhouette, protecting ray segments.
+        for part, c, color, active, bounds in labels:
+            if not self.rect().contains(c.toPoint()):
+                continue
+            font(11, True)
+            title = p.fontMetrics().elidedText(
+                f"{part.id}   {part.name}", Qt.TextElideMode.ElideRight, min(153, w // 3)
+            )
+            width = p.fontMetrics().horizontalAdvance(title) + 18
+            side = 1 if c.y() > h / 2 else -1
+            dy = max(48, bounds.height() / 2 + 21)
+            dx = bounds.width() / 2 + width / 2 + 18
+            choices = []
+            for sy in (side, -side):
+                for x, y in ((0, sy * dy), (sy * dx, 0), (sy * dx, sy * dy), (-sy * dx, sy * dy)):
+                    r = QRectF(
+                        max(6, min(w - width - 6, c.x() + x - width / 2)),
+                        max(31, min(h - 47, c.y() + y - 12)),
+                        width,
+                        24,
+                    )
+                    choices.append(r)
+            box = min(choices, key=lambda r: sum(r.intersects(o) for o in occupied))
+            occupied.append(box)
+            pen(color, 0.9)
+            vector = box.center() - c
+            p.drawLine(
+                c + vector * min(0.65, 12 / max(1, math.hypot(vector.x(), vector.y()))),
+                box.center(),
+            )
+            p.setBrush(QColor("#254960" if active else "#11283b"))
+            pen(color, 1.5 if active else 0.8)
+            p.drawRoundedRect(box, 4, 4)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            text(box.x() + 9, box.y() + 16, title, "#ffffff" if active else color, 11, True)
+            target = QPainterPath()
+            target.addRect(box)
+            self.targets.append((part.id, target))
+        text(14, 20, "ORTHOGRAPHIC   /   mm", "#a5bfd4", 10, True)
+        if self.path and w >= 435:
+            arrow(QPointF(w - 252, 16), QPointF(w - 228, 16), TEAL, 2)
+            text(w - 221, 20, "Unscattered", TEAL, 11, True)
+            if any(s["event"] == "lambertian" for s in self.path["steps"]):
+                arrow(QPointF(w - 124, 16), QPointF(w - 100, 16), AMBER, 2)
+                text(w - 93, 20, "Scattered", AMBER, 11, True)
+        scale_width = step * scale
+        pen(PALE)
+        p.drawLine(QPointF(w - 20 - scale_width, h - 17), QPointF(w - 20, h - 17))
+        for x in (w - 20, w - 20 - scale_width):
+            p.drawLine(QPointF(x, h - 21), QPointF(x, h - 13))
+        text(w - 20 - scale_width, h - 25, f"{step:g} mm", PALE, 10)
+        root = QPointF(45, h - 41)
+        for v, name, color in zip(projection, "XYZ", ("#ff958e", "#5cddbb", "#83b9ff")):
+            tip = root + QPointF(*v) * 26
+            arrow(root, tip, color)
+            text(tip.x() + (-11 if name == "Z" else 3), tip.y() + 3, name, color, 10, True)
