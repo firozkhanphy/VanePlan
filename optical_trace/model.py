@@ -7,8 +7,10 @@ from math import hypot, isfinite, pi
 
 import numpy as np
 
-from baffle_profile import AxisymmetricProfile, ProfileBaffle
+from baffle_profile import AxisymmetricProfile, ProfileBaffle, intersect_profile
 from bench import Plate, first_hit
+
+from .illumination import AbsorberHitMeta, classify_plate_hits
 
 MODEL = "vaneplan.optical-trace/1"
 Vec = tuple[float, float, float]
@@ -169,7 +171,7 @@ class Absorber:
         else:
             raise ValueError("Supply an enabled bench.Plate or baffle_profile.ProfileBaffle")
 
-    def distance_mm(self, origins, directions):
+    def _reach_mm(self, origins):
         p = self.plate
         # A segment extending past the bounding sphere covers every possible contact,
         # including profiles whose axial stations are not centered at z = 0.
@@ -178,8 +180,34 @@ class Absorber:
             bound_r = hypot(prof.outer_radius, max(abs(prof.z_min), abs(prof.z_max)))
         else:
             bound_r = hypot(*p.outer, p.thickness / 2)
-        reach = np.linalg.norm(origins - p.center, axis=1) + 2 * bound_r
-        return first_hit(p, origins, origins + reach[:, None] * directions) * reach
+        return np.linalg.norm(origins - p.center, axis=1) + 2 * bound_r
+
+    def distance_mm(self, origins, directions):
+        reach = self._reach_mm(origins)
+        return first_hit(self.plate, origins, origins + reach[:, None] * directions) * reach
+
+    def surface_hit(self, origins, directions):
+        """Return (distances_mm, hit_meta | None) using one intersect_profile call for profiles."""
+        reach = self._reach_mm(origins)
+        p = self.plate
+        ends = origins + reach[:, None] * directions
+        if type(p) is ProfileBaffle:
+            res = intersect_profile(p, origins, ends)
+            meta = AbsorberHitMeta(
+                region_id=res.region_id,
+                segment_index=res.segment_index,
+                normal_kind=res.normal_kind,
+                normal_local=res.normal_local,
+                normal_world=res.normal_world,
+            )
+            return res.t * reach, meta
+        # Defer Plate classification until winning hits are selected.
+        return first_hit(p, origins, ends) * reach, None
+
+    def classify_hits(self, origins, directions, distances_mm):
+        """Classify winning hits on a Plate absorber without changing hit distances."""
+        reach = self._reach_mm(origins)
+        return classify_plate_hits(self.plate, origins, directions, distances_mm, reach)
 
 
 @dataclass(frozen=True)
