@@ -57,6 +57,14 @@ For paired powers A without and B with the stop, estimate reduction by 1 − r w
 
 The automated sampler checks use eight order-14 replicates and require over 100 hits per target and errors within the larger of five estimated standard errors and 2% of the reference. These are regression gates. Deterministic two-fold, capped cavity, angular cone, inactive face, laser-off, scene reorder, map integration, snapshot replay and linearity tests complement the statistical checks.
 
+## Optical desktop profile regression
+
+Install the desktop extra and run `python -m unittest -v test_baffle_editor test_desktop_trace test_profile_absorbers` with `QT_QPA_PLATFORM=offscreen`. Follow the [folded mirror verification](docs/desktop-trace.md#folded-mirror-verification) for dimensions, seeds, sample errors, absorption, scene digests and screenshots. This checks integration with the existing headless reference.
+
+- Inspect the scene actually submitted to the worker. Compare the full result with `optical_trace.trace` on a separately constructed scene at identical settings. The 4 mm Plate and cylinder should agree on detector data despite distinct snapshots. Reversing the cone changes D2 in this fixture.
+- Absent, intercepting and moved-clear scenes must have distinct digests. Save, reopen and retrace each one. The moved and absent samples agree on detectors and accounting. Only the intercepting scene produces an absorption family at B. A guide toggle preserves the job. A pose edit clears old data and prevents a late reply from restoring it.
+- Include a rotated and translated profile spanning local z = 50 to 54 mm. Preserve its coordinates across import, draft, reversal, undo and save. Invalid station order must leave the open project intact.
+
 ## Desktop baffle explorer
 
 Sort the same candidate in both directions, including mixed power units and exact ties. Combine a shape filter and a plot click while sorted, preview a different row, apply it and undo. The original solver index, geometry and unfiltered CSV order must agree throughout.
