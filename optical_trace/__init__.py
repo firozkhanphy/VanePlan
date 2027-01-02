@@ -19,6 +19,12 @@ from .illumination import (
     resolve_diagnostics_config,
 )
 from .model import MODEL, Absorber, Detector, Face, Frame, Laser, Mirror, Scene, Settings
+from .nee import (
+    ESTIMATOR_SCHEMA,
+    DetectorEstimatorSettings,
+    compare_estimators,
+    estimate_direct_scatter,
+)
 from .result import Ledger
 from .transport import propagate
 
