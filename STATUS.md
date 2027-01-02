@@ -2,9 +2,11 @@
 
 ## **Current handoff**
 
-**2 January 2027** · [Verified main 90ea9b9](https://github.com/firozkhanphy/VanePlan/tree/90ea9b93f0625f7815ede47a4d9c167a19aa1696) · [Live PRs](https://github.com/firozkhanphy/VanePlan/pulls) · [Released v0.3.0](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0)
+**2 January 2027** · [Verified main 02f9478](https://github.com/firozkhanphy/VanePlan/tree/02f94789bf6eab760a9b5545390b608c57dd2519) · [Live PRs](https://github.com/firozkhanphy/VanePlan/pulls) · [Released v0.3.0](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0)
 
-**Decision.** Optimize baffles for [scattered power inside a defined spatial footprint](ARCHITECTURE.md#spatial-overlap-power) while protecting science throughput and clearance. PR #19 (`90cd674`) aligned project priorities and PR #13 (`90ea9b9`) merged the technical optical workstation into `main`. Antigravity implemented the opt-in headless [spatial overlap measurement](docs/spatial-overlap.md) on `feature/spatial-overlap-power` (base `90ea9b9`, pending review). No phase or noise calculation is required for it.
+**Decision.** Compare [scattered power inside a fixed physical footprint](ARCHITECTURE.md#spatial-overlap-power) while protecting science throughput and clearance. [#20](https://github.com/firozkhanphy/VanePlan/pull/20) merged Antigravity's [forward measurement and paired comparison](docs/spatial-overlap.md), including the near-tangency fix, after #13, #19 and #21. [Main checks](https://github.com/firozkhanphy/VanePlan/actions/runs/53353498623) passed.
+
+**Desktop work awaiting review.** Codex owns [feature/desktop-spatial-overlap](https://github.com/firozkhanphy/VanePlan/compare/main...feature/desktop-spatial-overlap) from this main revision. [Checkpoint d38b870](https://github.com/firozkhanphy/VanePlan/commit/d38b87074b15ded7037311dbc809cf595f96bfe0) connected jobs, invalidation and replay. The branch adds **Analysis → Footprint…**, local map overlays and a paired **Footprint** tab. Existing projects start disabled. Save includes all stops. Exports preserve the actual worker inputs and baseline. The [desktop regression](VALIDATION.md#desktop-spatial-overlap) gives 122.07 → 57.22 nW inside R3 on horizontal D2, D1 unscattered ratio 1.0, with weak baseline support. This work is unreleased.
 
 ### What runs on this main revision
 
@@ -17,13 +19,7 @@
 
 ### Integration and next owner
 
-| Owner at this checkpoint | Scope and next action |
-| --- | --- |
-| Antigravity | [#20](https://github.com/firozkhanphy/VanePlan/pull/20) on `feature/spatial-overlap-power` (base `90ea9b9`, open for review, not merged): opt-in circular `SpatialOverlap`, `trace(..., overlap=...)`, `compare_spatial_overlap()`, `test_spatial_overlap.py`, [docs/spatial-overlap.md](docs/spatial-overlap.md), and the Sterbenz-safe sagitta/circular-segment fix in `_disk_clipping()` for near-tangency cancellation. `overlap.py` is hashed into `engine_sha256`. |
-| Codex | Next after review/merge of #20: consume `SpatialOverlap`, `trace(..., overlap=...)`, and `compare_spatial_overlap()` to display and compare the fixed footprint on detector maps, studies, and exports. |
-| Coordinator / Maintainer | Review #20 on Linux and Windows CI; interactive Windows display input on merged #13 remains open for maintainer verification. |
-
-**Checks at this checkpoint.** On `main` `09fdaf9`, [main CI](https://github.com/firozkhanphy/VanePlan/actions/runs/53302363432) passed all 4 jobs (including `windows-desktop`); `90ea9b9` integrated #19 and #13, and `9ff9baa` merged #21 (legacy desktop reserve and atomic saves). On #20 (`feature/spatial-overlap-power`), see the PR description and [spatial overlap validation](VALIDATION.md#spatial-overlap-acceptance) for Linux offscreen test results and limitations. Interactive Windows input remains unverified. Use the [collaboration rules](AGENTS.md#coordinate-through-github) and live PRs to resume.
+The coordinator should review the dedicated branch against #20 and open one PR. Before integration, run the [Windows test recipe](docs/desktop-trace.md#windows-test-recipe) on a physical display, especially the clipped footprint and pixel picks at 125% and 150%. The [first checkpoint CI](https://github.com/firozkhanphy/VanePlan/actions/runs/53355570219) passed four jobs. The new UI tests use offscreen Qt. Check the latest branch head and CI before review. [Collaboration rules](AGENTS.md#coordinate-through-github) apply.
 
 <details>
 <summary>Desktop branch notes from earlier checkpoints. The current handoff supersedes assignments and review states below.</summary>

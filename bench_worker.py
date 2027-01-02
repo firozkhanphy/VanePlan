@@ -11,7 +11,16 @@ def calculate(request):
         import optical_trace as optical
 
         scene = optical.scene_from_snapshot(json.loads(request["scene"]))
-        return optical.trace(scene, optical.Settings(**request["settings"]))
+        settings = optical.Settings(**request["settings"])
+        if request.get("overlap") is None:
+            return optical.trace(scene, settings)
+        region = optical.SpatialOverlap(**request["overlap"])
+        if not any(
+            isinstance(s, optical.Detector) and s.id == request["science_detector_id"]
+            for s in scene.surfaces
+        ):
+            raise ValueError("Missing science detector in optical scene.")
+        return optical.trace(scene, settings, overlap=region, baffle_diagnostics=True)
     scene = read_scene(json.loads(request["scene"]))
     options = dict(order=request["order"], seed=request["seed"])
     grid = request["grid"]

@@ -9,13 +9,17 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from optical_trace import SpatialOverlap
+
 from .drawing import heat
+from .footprint import draw_footprint
 from .theme import UI, font
 
 
@@ -44,15 +48,15 @@ def fill(grid, rows):
             grid.setItem(i, j, cell)
 
 
-def power(x):
+def power(x, digits=4):
     if x is None:
         return "—"
     if x == 0:
         return "0 W"
     for scale, unit in [(1, "W"), (1e3, "mW"), (1e6, "µW"), (1e9, "nW"), (1e12, "pW")]:
         if abs(x) * scale >= 0.99999:
-            return f"{x*scale:.4g} {unit}"
-    return f"{x:.4g} W"
+            return f"{x * scale:.{digits}g} {unit}"
+    return f"{x:.{digits}g} W"
 
 
 class SensorMap(QWidget):
@@ -62,8 +66,9 @@ class SensorMap(QWidget):
         self.setMinimumSize(220, 108)
         self.setMouseTracking(True)
 
-    def set_map(self, data, density):
+    def set_map(self, data, density, measurement=None):
         self.data = data
+        self.measurement = measurement
         self.density = density
         if data:
             self.array = np.asarray(data["irradiance_w_m2" if density else "pixel_w"], float)
@@ -108,6 +113,13 @@ class SensorMap(QWidget):
             pixels = np.ascontiguousarray(colors[::-1])
             image = QImage(pixels.data, n, n, n * 3, QImage.Format.Format_RGB888)
             p.drawImage(self.box, image)
+            if self.measurement:
+                draw_footprint(
+                    p,
+                    self.box,
+                    self.measurement["detector"]["radius_mm"],
+                    SpatialOverlap.from_dict(self.measurement["region"]),
+                )
             p.drawText(x - 16, y + 12, "+V")
             p.drawText(x + size - 18, y + size + 15, "+U")
             p.drawText(x + size + 14, y + 13, self.units)
@@ -194,7 +206,10 @@ class Overview(QWidget):
         uid = self.target.currentText()
         det = self.result["detectors"].get(uid) if self.result else None
         self.sampling.setText(sample_note(det))
-        self.map.set_map(det, self.units.currentIndex() == 1)
+        measurement = self.result.get("spatial_overlap") if self.result else None
+        if measurement and measurement["region"]["detector_id"] != uid:
+            measurement = None
+        self.map.set_map(det, self.units.currentIndex() == 1, measurement)
         self.families = (
             [
                 f
@@ -255,7 +270,12 @@ class Overview(QWidget):
         )
         issue = comparison_issue(baseline, report)
         self.comparison.setText(
-            issue or "Matched stop comparison. See Compare for paired estimates and uncertainty."
+            issue
+            or (
+                "Whole detectors. See Footprint for the paired spatial measurement."
+                if "spatial_overlap" in report
+                else "Matched stop comparison. See Compare for paired estimates and uncertainty."
+            )
         )
         if not issue:
             fill(
@@ -270,3 +290,156 @@ class Overview(QWidget):
                     for i, label in enumerate(("primary", "scatter"))
                 ],
             )
+
+
+def estimate_text(stat):
+    if stat is None:
+        return "—"
+    if stat.get("hits") == 0:
+        return "No hits · unresolved"
+    value, se = stat["power_w"], stat["standard_error_w"]
+    if se is None:
+        return power(value, 5) + "  ·  SE n/a"
+    return f"{power(value, 5)} ± {power(se)}"
+
+
+class FootprintResults(QWidget):
+    """Display the run and the public helper's paired estimates without re-binning."""
+
+    def __init__(self):
+        super().__init__()
+        self.grid = table(
+            ["Signal", "Baseline ± SE", "Current ± SE", "Hits  B / C", "Decrease  B − C ± SE"]
+        )
+        self.grid.horizontalHeader().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.title = QLabel()
+        self.title.setProperty("bar", True)
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setWordWrap(True)
+        self.throughput = QLabel()
+        self.throughput.setTextFormat(Qt.TextFormat.PlainText)
+        self.throughput.setProperty("bar", True)
+        self.throughput.setWordWrap(True)
+        self.notes = QLabel()
+        self.notes.setTextFormat(Qt.TextFormat.PlainText)
+        self.notes.setWordWrap(True)
+        self.notes.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.notes.setMargin(5)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.notes)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        left = QVBoxLayout()
+        left.addWidget(self.title)
+        left.addWidget(self.grid)
+        right = QVBoxLayout()
+        right.addWidget(self.throughput)
+        right.addWidget(self.scroll)
+        layout.addLayout(left, 7)
+        layout.addLayout(right, 3)
+
+    def clear(self):
+        self.title.clear()
+        self.throughput.clear()
+        self.notes.clear()
+        fill(self.grid, [])
+
+    def populate(self, run, science, pair, issue):
+        ov = run["spatial_overlap"]
+        region = SpatialOverlap.from_dict(ov["region"])
+        uid = region.detector_id
+        clip = ov["clipping"]
+        support = ov["sampling"]
+        self.title.setText(
+            f"{uid}   U {region.u_mm:g}   V {region.v_mm:g}   R {region.radius_mm:g} mm"
+            f"   ·   {100 * clip['coverage_fraction']:.5g}% of footprint active"
+            f"   ·   {support['inside_positive_replicates']}/{support['replicates']} positive scrambles"
+        )
+        primary = run["detectors"][science]["by_scatter_order"][0]
+        flags = pair["flags"] if pair else {}
+        rows = []
+        for label, current, key in (
+            (f"{uid}   Scatter inside", ov["inside"], "overlap_scattered"),
+            (f"{uid}   Scatter outside", ov["outside"], "outside_scattered"),
+            (f"{uid}   Total scatter", ov["total_scattered"], "total_scattered"),
+            (f"{science}   Unscattered", primary, "science_unscattered"),
+        ):
+            base = pair[key]["baseline"] if pair else None
+            decrease = "—"
+            if pair:
+                delta = pair[key]["loss_w" if key == "science_unscattered" else "decrease_w"]
+                if flags["truncated_interaction_limit"]:
+                    decrease = "Truncated"
+                elif not base["power_w"] or not current["power_w"]:
+                    decrease = "Unresolved"
+                else:
+                    decrease = estimate_text(delta)
+            hits = f"{base['hits']:,}" if base else "—"
+            rows.append(
+                (
+                    label,
+                    estimate_text(base),
+                    estimate_text(current),
+                    f"{hits} / {current['hits']:,}",
+                    decrease,
+                )
+            )
+        fill(self.grid, rows)
+        for j in range(self.grid.columnCount()):
+            item = self.grid.item(0, j)
+            item.setBackground(QColor(UI["selectionBackground"]))
+            item.setForeground(QColor(UI["selectionText"]))
+            item.setFont(font(13, True))
+
+        title = "Unscattered science  ·  " + science
+        notes = []
+        if issue:
+            notes.append("Comparison blocked. " + issue + " Restore inputs or replace baseline.")
+        elif pair:
+            channel = pair["science_unscattered"]
+            ratio = channel["transmission_ratio"]
+            se = channel["transmission_standard_error"]
+            text = "unresolved"
+            if ratio is not None and not flags["truncated_interaction_limit"] and primary["hits"]:
+                text = f"{ratio:.6g}" + ("  ·  SE n/a" if se is None else f" ± {se:.3g}")
+            title = f"{science}   Unscattered current / baseline    {text}"
+            if flags["truncated_interaction_limit"]:
+                notes.append("Truncated comparison. Review the power ledger.")
+            if flags["science_loss_sampled"]:
+                notes.append("Science loss sampled. Check the beam path.")
+            if flags["zero_baseline_science"]:
+                notes.append("No baseline science power. Throughput ratio unresolved.")
+            if not flags["ratio_defined"]:
+                notes.append("Overlap unresolved. Zero sampled power cannot establish extinction.")
+            if flags["weak_baseline_overlap"]:
+                notes.append("Weak baseline support. Refine with fresh samples.")
+            if flags["same_scene_digest"]:
+                notes.append("Same scene. Change a stop and retrace.")
+        else:
+            notes.append("Capture a baseline, change a stop and retrace.")
+        if clip["clipped"]:
+            notes.insert(0, "Clipped footprint · " + clip["status"].replace("_", " ") + ".")
+        if not primary["hits"]:
+            notes.insert(0, "Science unresolved. No unscattered hits.")
+        if not ov["inside"]["hits"] and not pair:
+            notes.append("Overlap unresolved. Zero sampled hits cannot establish extinction.")
+        if support["replicates"] == 1:
+            notes.append("Single scramble. SE unavailable.")
+        if flags.get("post_scatter_specular_present") or ov["post_scatter_specular"]["hits"]:
+            notes.append("Includes specular paths after scattering.")
+        self.throughput.setText(title)
+        self.notes.setStyleSheet("color:" + UI["warningText" if notes else "secondaryText"])
+        notes.append(
+            "Decrease = baseline (B) − current (C). Positive means less power. "
+            "± one standard error across scrambles."
+        )
+        if pair:
+            notes.append(
+                f"Baseline {pair['baseline_scene_sha256'][:9]}  /  Current {run['scene_sha256'][:9]}"
+            )
+        self.notes.setText("\n\n".join(notes))
+        self.scroll.verticalScrollBar().setValue(0)

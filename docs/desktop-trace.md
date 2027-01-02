@@ -64,6 +64,22 @@ Exclusions last for the current session. **Save** asks before writing the comple
 
 ![Recorded L to M to D2 path through the expanding cone, the D2 sensor map and the contributing family](design/screenshots/detector-path.png)
 
+## Compare a physical footprint
+
+Use the technical workstation for [spatial overlap](spatial-overlap.md). Existing projects open with this measurement disabled. The receiving disk sets the physical active area. The footprint sets a separate circular region in the receiver's local plane. Choose its size and center once for the study. The science detector supplies unscattered throughput and can be the same detector.
+
+### Windows test recipe
+
+1. Launch the horizontal example. Open **Analysis → Footprint…** or select D2 and click **Set detector footprint…**. Enable the measurement, choose receiver D2, center U = V = 0 mm, radius 3 mm and science D1. Apply. In **Settings** choose Gaussian, order 15, eight scrambles, seed 17, reflection cap 4 and **one** example per family for the fixed regression.
+2. Uncheck S1 under **Trace**, press F5, export this excluded run and choose **Capture baseline**. Recheck S1 and press F5. **Footprint** replaces the whole-detector **Compare** tab while enabled. The highlighted row gives scatter inside the footprint. Expect 32 → 15 hits and 122.07 → 57.22 nW. The paired decrease is 64.85 ± 13.45 nW with a weak baseline warning. D1 unscattered current / baseline is 1.0.
+3. Select S1 and hide only its drawing. The result stays available. Pan and orbit, change detector map units, filter a pixel and isolate a retained path. Return to **Footprint** to see the same score. The amber circle uses +U right and +V up, including after detector roll. Both detector maps show all detected power. The score uses continuous scattered hits before binning, including the rim and any later specular legs.
+4. Export the pair. Try U = 8, V = 4, radius 5 mm on this R11 receiver. The preview fits both circles. Dashes mark overhang. Apply, cancel a trace and retry. Expect partial coverage (about 71.13%) and a blocked comparison. Undo and retrace to recover the original pair. Repeat at 100%, 125% and 150% scaling, checking labels, pixel picks and the visible edge.
+5. Save with S1 excluded and confirm the full assembly. Reopening includes S1. Open the exported excluded run separately to trace the active inputs without S1. Use **Edit footprint…** to disable or redirect the measurement before deleting either detector.
+
+A decrease is **baseline minus current**. A positive science decrease means lost unscattered power. Errors are one standard error across independent scrambles. SE can be unavailable for a single scramble or an all-zero series, including identical paired samples. Zero hits leave power unresolved. Review weak support, clipping and interaction limits before interpreting a difference. The UI suppresses comparisons of incompatible runs and withholds decreases for truncated traces. No automatic winner, clearance certification or noise prediction follows.
+
+The [paired helper](spatial-overlap.md) checks the instrument, footprint, clipping, solver and sampling. Only absorbers may change. The desktop also requires the same science selection. Editing pixels per side or retained example count requires retracing and a matching baseline even though neither controls the score. The [validation cases](../VALIDATION.md#desktop-spatial-overlap) keep point illumination with a thin aperture separate from Gaussian illumination with a finite bore.
+
 ## Compare a black stop
 
 With the Gaussian result displayed, select D2 and **Capture baseline**. Add **Black circular stop** B. Its defaults put the center at (75, 0, 25) mm with angles (180°, 45°, 0°), outer radius 20 mm, open radius 2 mm and zero thickness. The rim absorbs. Positive thickness creates a finite bore. Leave the defaults and press F5.
@@ -148,19 +164,42 @@ With the desktop dependencies installed, run `python -m unittest -v test_technic
 
 Use **Export run** before editing or closing. The JSON contains the solver's actual snapshot, settings, seeds, software and engine identity, maps, families, ledger and any captured baseline. **Save** stores the editable project separately. A baseline survives edits and undo in the current session until replaced or another project opens. Opening a single exported run imports its current inputs and settings only. Run again to produce fresh results. A raw scene opens with default settings.
 
-For a replay in the same software environment, save the export as `trace-result.json` and run
+Enabled projects add `overlap` (the public region dictionary) and `science_detector_id` together to `vaneplan.desktop-trace/1`. Disabled projects keep their original fields. Earlier strict readers reject enabled projects. The classic launcher can preserve the new inputs but its tables still describe whole detectors. Use the technical workstation for editing and spatial readout.
+
+Each enabled export carries the unmodified forward result including `spatial_overlap` and default baffle illumination diagnostics, plus `science_detector_id`. The baseline retains its own selection. A matched pair adds `spatial_overlap_comparison` with all flags and paired replicates. An incompatible pair carries `spatial_overlap_issue` instead. A standalone headless overlap report needs the science ID added before desktop import. No detector is inferred from its name.
+
+For an exact replay of an exported pair in the same software environment, save it as `trace-result.json` and run
 
 ```python
 import json
 from pathlib import Path
-from optical_trace import Settings, scene_from_snapshot, trace
+from optical_trace import (
+    Settings, SpatialOverlap, compare_spatial_overlap, scene_from_snapshot, trace,
+)
 
 report = json.loads(Path("trace-result.json").read_text(encoding="utf-8"))
 baseline = report.pop("baseline", None)
+comparison = report.pop("spatial_overlap_comparison", None)
+issue = report.pop("spatial_overlap_issue", None)
+science = report.get("science_detector_id")
 for run in (baseline, report):
-    if run is not None:
-        replay = trace(scene_from_snapshot(run["scene"]), Settings(**run["settings"]))
-        assert replay == run
+    if run is None:
+        continue
+    channel = run.pop("science_detector_id", None)
+    region = None
+    if "spatial_overlap" in run:
+        region = SpatialOverlap.from_dict(run["spatial_overlap"]["region"])
+    replay = trace(
+        scene_from_snapshot(run["scene"]), Settings(**run["settings"]),
+        overlap=region, baffle_diagnostics=region is not None,
+    )
+    assert replay == run
+    if comparison:
+        assert channel == science
+if comparison:
+    assert compare_spatial_overlap(baseline, report, science_detector_id=science) == comparison
+if issue:
+    print("Comparison blocked.", issue)
 ```
 
 Exact equality includes platform, engine fingerprint and dependency versions. Compare observables with suitable numerical tolerances when changing environments.
