@@ -9,6 +9,7 @@ import cProfile
 import json
 import math
 import pstats
+import sys
 import time
 
 import numpy as np
@@ -28,6 +29,7 @@ def main():
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--save", help="optional file for raw frame times in ms")
     args = parser.parse_args()
+    print("Drawing implementation", sys.modules[TechnicalView.__module__].__file__)
     app = QApplication([])
     app.setStyle("Fusion")
     app.setFont(font())

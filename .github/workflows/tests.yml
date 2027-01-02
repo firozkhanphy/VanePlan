@@ -44,7 +44,15 @@ jobs:
           $env:OMP_NUM_THREADS = '1'
           foreach ($tree in 'before','.') {
             $env:PYTHONPATH = (Resolve-Path $tree).Path
-            .\.venv\Scripts\python.exe -c "import technical_view, numpy, scipy, PySide6; print(technical_view.__file__, numpy.__version__, scipy.__version__, PySide6.__version__)"
+            .\.venv\Scripts\python.exe -c "import sys, numpy, scipy, PySide6; print(sys.version, numpy.__version__, scipy.__version__, PySide6.__version__)"
             .\.venv\Scripts\python.exe tools/drawing_performance.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Exercise scaled workstations
+        shell: pwsh
+        run: |
+          foreach ($scale in '1.25','1.5') {
+            $env:QT_SCALE_FACTOR = $scale
+            .\.venv\Scripts\python.exe -m unittest -v test_technical_view.DrawingBaffles
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
