@@ -11,15 +11,19 @@ VanePlan is a local optical design application for precision laser interferometr
 
 ## Coordinate through GitHub
 
-These rules apply equally to people, ChatGPT Work, Codex and Antigravity. Use the existing issue or PR as the shared record. State the owner, base SHA, branch, files, dependencies and next handoff. Check for competing work before editing. If scopes overlap, agree on one writer and transfer ownership explicitly. A reviewer can work from a separate checkout and independent calculations. Do not copy edits into another contributor's branch.
+These rules apply to every contributor. Use the existing issue or PR as the shared record. State the owner, base SHA, branch, files, dependencies and next handoff. Check for competing work before editing. If scopes overlap, agree on one writer and transfer ownership explicitly. A reviewer can work from a separate checkout and independent calculations. Do not copy edits into another contributor's branch.
 
 - Use the live PR list and [current handoff](STATUS.md#current-handoff) to identify ownership. A prior assignment covers its stated task only. The maintainer decides product direction, merges and releases. A coordinator can divide work and propose decisions. No agent inherits another agent's approval.
+- Use one active coordinator. ChatGPT Work normally coordinates. Gemini Tasks can cover a handoff using public read access. The acting coordinator checks active scopes, then returns a short decision or assignment to the maintainer. The authorized writer records it on GitHub. Never pass credentials between agents. On return, reconcile with live changes before assigning anything else.
+- Codex, Antigravity and additional contributors own specific tasks. Resume interrupted work on its existing branch after checking the head. For a transfer, state who takes over and what remains. Identify the implementer and reviewer explicitly when the publishing account is shared. A review applies to the stated head. Check the GitHub head SHA even if the PR description quotes an earlier revision.
 - Keep handoffs short. Review a scientific change once against an independent reference, then check the changed behavior and affected integrations on revisions. Reopen broader questions when new evidence changes an engineering conclusion, breaks a workflow or affects reproducibility. Put unrelated findings on the roadmap.
 - Agree on changed units, schemas, coordinates, estimator semantics and observable names before parallel implementation. Record the decision, rejected alternatives, evidence and migration impact in [ARCHITECTURE.md](ARCHITECTURE.md) or a linked decision record. Mark experiments as proposals until reviewed.
 - A different reviewer should evaluate scientific changes against an independent derivation or oracle, including boundary cases. Agreement between two translations of the same algorithm is a parity test. It cannot establish physical validity.
 - For review, include the exact revision and commands, inputs, outputs before and after, uncertainty, platform and dependency versions, skips, remaining risks, and the next actionable task. If a benchmark changes, explain why and keep the previous reference reproducible. Resolve substantive review comments before requesting merge.
 
 ## Scientific standards
+
+The current objective is [scattered power in a fixed spatial region](ARCHITECTURE.md#spatial-overlap-power), subject to science throughput and clearance constraints. Keep phase, field propagation and noise prediction out of routine design runs. Do not infer them from a power map.
 
 - State which result is a geometric bound, a numerical estimate, an analytic solution within assumptions, a rendering, or a measurement. Keep **inconclusive** distinct from **clear** and **intersects**. An unsuccessful lower-bound test alone cannot establish a collision.
 - Preserve the quantity being measured. A shared wall length, a weighted ray residual, direct receiver power, complex mode amplitude and an equivalent displacement spectrum are different observables. State the denominator for every ratio and the plane, normalization and phase reference for every field.
