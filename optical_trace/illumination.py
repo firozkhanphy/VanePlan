@@ -168,16 +168,26 @@ def classify_plate_hits(
     # Post-hit boundary classification on authoritative bench.first_hit points for
     # zero-thickness circular disks/annuli and positive-thickness solid cylinders.
     eps = np.finfo(float).eps
-    axes = plate.axes
+    cardinal = bench._cardinal_axes(plate.az, plate.el, plate.roll)
+    axes = cardinal if cardinal is not None else plate.axes
+    center = np.asarray(plate.center, dtype=float)
     pts_w = origins + distances_mm[:, None] * directions
-    pts_loc = (pts_w - np.asarray(plate.center, dtype=float)) @ axes
+    va = pts_w - center
+    pts_loc = va @ axes
     d_loc = directions @ axes
     u, v, z = pts_loc[:, 0], pts_loc[:, 1], pts_loc[:, 2]
     rho = np.hypot(u, v)
     r_out = float(plate.outer[0])
     r_in = float(plate.hole[0]) if plate.opening == "ellipse" else 0.0
     scale = np.maximum(1.0, np.maximum(r_out, np.linalg.norm(pts_loc, axis=1)))
-    pad = 64.0 * eps * scale
+    d_va = 2.0 * eps * (np.abs(origins) + distances_mm[:, None] * np.abs(directions) + np.abs(center))
+    abs_axes = np.abs(axes)
+    if cardinal is not None:
+        err_loc = d_va @ abs_axes
+    else:
+        err_loc = d_va @ abs_axes + 16.0 * eps * np.sum(np.abs(va), axis=1, keepdims=True)
+    # Match world-to-local transform rounding so translated tilted Plates stay classified.
+    pad = np.maximum(64.0 * eps * scale, 4.0 * np.hypot(err_loc[:, 0], err_loc[:, 1]))
 
     if geom_kind == "circular_plate_thin":
         dz = d_loc[:, 2]
@@ -208,7 +218,7 @@ def classify_plate_hits(
         normal_local[back] = (0.0, 0.0, 1.0)
     else:
         half_t = 0.5 * float(plate.thickness)
-        pad_z = 64.0 * eps * np.maximum(scale, half_t)
+        pad_z = np.maximum(64.0 * eps * np.maximum(scale, half_t), 4.0 * err_loc[:, 2])
         on_front = np.abs(z + half_t) <= pad_z
         on_back = np.abs(z - half_t) <= pad_z
         on_outer = np.abs(rho - r_out) <= pad
@@ -889,6 +899,8 @@ class IlluminationTracker:
     """Bounded-memory per-absorber surface illumination tracker for one trace run."""
 
     def __init__(self, scene, settings, snapshot: dict[str, Any], cfg: BaffleDiagnostics):
+        from .model import Absorber
+
         self.cfg = cfg
         self.replicates = settings.replicates
         snap_by_id = {
@@ -897,7 +909,7 @@ class IlluminationTracker:
         self.absorbers = {
             s.id: _AbsorberAccumulator(s, snap_by_id[s.id], settings.replicates, cfg)
             for s in scene.surfaces
-            if hasattr(s, "plate")
+            if isinstance(s, Absorber)
         }
 
     def record(self, replicate: int, path: tuple, hit_meta: AbsorberHitMeta):

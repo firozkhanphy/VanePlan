@@ -546,6 +546,88 @@ class BaffleIlluminationValidation(unittest.TestCase):
                 else:
                     np.testing.assert_allclose(reg["examples"][0]["normal_world"], [1.0, 0.0, 0.0], atol=1e-12)
 
+        # Translated and tilted solid circular Plate retains smooth/edge classification at large coordinates.
+        for dist in (1e3, 1e4, 1e6):
+            center = (dist, -0.5 * dist, 0.3 * dist)
+            sol_rot = bench.Plate(
+                "SolRot", center, az=37.0, el=-23.0, roll=19.0,
+                outline="ellipse", outer=(10.0, 10.0), opening="solid", thickness=4.0,
+            )
+            ax_s = sol_rot.axes
+            c_s = np.asarray(center, dtype=float)
+            for lbl, r_loc, z_loc, d_loc_v, expected_reg in (
+                ("front_face", 5.0, -20.0, (0.0, 0.0, 1.0), "front_face"),
+                ("outer_wall", 20.0, 0.0, (-1.0, 0.0, 0.0), "outer_wall"),
+            ):
+                with self.subTest(solid_dist=dist, hit=lbl):
+                    orig_s = c_s + np.array([r_loc, 0.0, z_loc]) @ ax_s.T
+                    dir_s = np.asarray(d_loc_v, dtype=float) @ ax_s.T
+                    u_s = np.array([0.0, 1.0, 0.0]) @ ax_s.T
+                    rs_rot = trace(
+                        Scene(Laser("L", Frame(orig_s.tolist(), dir_s.tolist(), u_s.tolist())), (Absorber("B", sol_rot),)),
+                        Settings(order=1, replicates=1, launch="chief"),
+                        baffle_diagnostics=map_cfg,
+                    )
+                    _assert_absorber_conservation(self, rs_rot)
+                    ab_sr = rs_rot["absorbers"]["B"]
+                    self.assertEqual(ab_sr["regions"][expected_reg]["absorbed_w"], 1.0)
+                    self.assertEqual(ab_sr["regions"]["unclassified"]["absorbed_w"], 0.0)
+            # Exact cardinal outer rim hit (no trig rounding into miss space).
+            with self.subTest(solid_dist=dist, hit="cardinal_outer_rim"):
+                sol_card = bench.Plate(
+                    "SolCard", (dist, 0.0, 0.0),
+                    outline="ellipse", outer=(10.0, 10.0), opening="solid", thickness=4.0,
+                )
+                rc_rim = trace(
+                    Scene(Laser("L", Frame((dist - 20.0, 10.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))), (Absorber("B", sol_card),)),
+                    Settings(order=1, replicates=1, launch="chief"),
+                    baffle_diagnostics=map_cfg,
+                )
+                _assert_absorber_conservation(self, rc_rim)
+                ab_cr = rc_rim["absorbers"]["B"]
+                self.assertEqual(ab_cr["regions"]["edges"]["absorbed_w"], 1.0)
+                self.assertEqual(ab_cr["regions"]["unclassified"]["absorbed_w"], 0.0)
+
+        # Back outer rim edge label and zero-thickness circular Plate coplanar rays.
+        cone_pb = Absorber("B", ProfileBaffle("Cone", (10.0, 0.0, 0.0), AxisymmetricProfile.cone(20.0, 2.0, 4.0, 4.0)))
+        r_brim = trace(
+            Scene(Laser("L", Frame((20.0, 20.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0))), (cone_pb,)),
+            Settings(order=1, replicates=1, launch="chief"),
+            baffle_diagnostics=True,
+        )
+        _assert_absorber_conservation(self, r_brim)
+        self.assertIn("back_face_outer_rim", r_brim["absorbers"]["B"]["regions"]["edges"]["edge_breakdown"])
+
+        for lbl, orig_c, dir_c, expected_reg in (
+            ("coplanar_interior", (10.0, 5.0, 0.0), (0.0, 0.0, 1.0), "interior"),
+            ("coplanar_from_outside", (10.0, 15.0, 0.0), (0.0, -1.0, 0.0), "edges"),
+        ):
+            with self.subTest(thin_coplanar=lbl):
+                rc = trace(
+                    Scene(Laser("L", Frame(orig_c, dir_c, (1.0, 0.0, 0.0))), (Absorber("B", thin),)),
+                    Settings(order=1, replicates=1, launch="chief"),
+                    baffle_diagnostics=True,
+                )
+                _assert_absorber_conservation(self, rc)
+                self.assertEqual(rc["absorbers"]["B"]["regions"][expected_reg]["absorbed_w"], 1.0)
+                self.assertIsNone(rc["absorbers"]["B"]["regions"][expected_reg]["examples"][0]["normal_world"])
+
+        # Off-center ProfileBaffle spatial map uses actual station axial bounds.
+        off_prof = AxisymmetricProfile.custom(20.0, [(10.0, 4.0), (14.0, 2.0)])
+        r_off = trace(
+            Scene(
+                Laser("L", Frame((0.0, 3.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))),
+                (Absorber("B", ProfileBaffle("Off", (0.0, 0.0, 0.0), off_prof)),),
+            ),
+            Settings(order=1, replicates=1, launch="chief"),
+            baffle_diagnostics=map_cfg,
+        )
+        _assert_absorber_conservation(self, r_off)
+        bore_off = r_off["absorbers"]["B"]["regions"]["bore_0"]
+        self.assertEqual(bore_off["absorbed_w"], 1.0)
+        self.assertEqual(bore_off["spatial_map"]["z_edges_mm"][0], 10.0)
+        self.assertEqual(bore_off["spatial_map"]["z_edges_mm"][-1], 14.0)
+
         # Ensure empty-absorber scene also works cleanly.
         r_no_abs = trace(base, Settings(order=4, replicates=1), baffle_diagnostics=map_cfg)
         self.assertEqual(r_no_abs["absorbers"], {})
