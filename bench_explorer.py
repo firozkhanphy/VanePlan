@@ -1,17 +1,22 @@
-"""Interactive inspection of completed baffle sweeps and optical trace results."""
+"""Interactive baffle design and inspection of completed sweep and trace results."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
+    QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -24,8 +29,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bench import apply_candidate
-from bench_view import View
+from baffle_profile import AxisymmetricProfile, ProfileBaffle
+from bench import Plate, apply_candidate
+from bench_view import BaffleDisplay, BafflePreview, BaffleSection, View
 
 SHAPES = {"ellipse": "Ellipse", "circle": "Circle", "box": "Rectangle", "solid": "Solid"}
 AXES = {"az": "Azimuth", "el": "Elevation", "roll": "Roll"}
@@ -1396,3 +1402,621 @@ class TraceResults(QWidget):
         with QSignalBlocker(self.tabs):
             self.tabs.setCurrentIndex(2 if baseline else 0)
         self.show()
+
+
+# Baffle design is an isolated draft. No renderer data or editor state enters
+# the worker. The parent decides whether to commit the returned component.
+BAFFLE_STYLE = """
+QDialog, QWidget { background:#fafbfc; color:#172332; font-size:12px; }
+QFrame#pane { border:1px solid #b8c0ca; background:#fff; }
+QLabel { background:transparent; color:#253647; }
+QLabel[heading="true"] { font-weight:700; font-size:13px; padding:6px 9px;
+    background:#edf0f4; border-bottom:1px solid #c5ced8; }
+QLabel[minor="true"] {color:#465a6f; font-size:11px; font-weight:bold; padding:5px 0 2px}
+QLineEdit,QComboBox,QPushButton { border:1px solid #b8c0ca; border-radius:2px;
+    padding:3px 7px; min-height:19px; background:#fff; selection-background-color:#145dbd; }
+QPushButton { background:#f7f9fc; padding:3px 10px; }
+QLineEdit:focus,QComboBox:focus,QPushButton:focus { border-color:#0754b8; }
+QPushButton:hover { background:#e2eefc; border-color:#145dbd; }
+QPushButton:disabled,QComboBox:disabled {color:#6b7888; background:#edf0f4; }
+QPushButton#apply {background:#0754b8;color:#fff;border:1px solid #064494;font-weight:bold;padding:5px 16px}
+QPushButton#apply:hover {background:#063f8b}
+QPushButton#apply:disabled {background:#c9d5e4;border-color:#c9d5e4;color:#516173}
+QHeaderView::section {background:#edf0f4; border:0; border-right:1px solid #d3d9e1; padding:4px;}
+QTableWidget {border:1px solid #cbd2db; gridline-color:#dbe1e9; background:#fff;
+    selection-color:#173d75;selection-background-color:#d8e9fc;}
+QTableWidget QLineEdit {border:1px solid transparent; padding:1px 5px;}
+QTableWidget QLineEdit:focus {border:1px solid #145dbd; background:#eaf3ff;}
+QScrollArea {border:0;}
+"""
+
+BORES = {
+    "plate": "Circular Plate stop",
+    "cylinder": "Cylindrical bore",
+    "cone": "Conical bore",
+    "single": "Single bevel",
+    "double": "Double bevel",
+    "knife": "Knife edge",
+    "custom": "Custom stations",
+}
+DIMENSIONS = {
+    "outer": "Outer radius",
+    "thickness": "Thickness",
+    "bore": "Bore radius",
+    "entrance": "Entrance radius",
+    "exit": "Exit radius",
+    "mouth": "Bevel radius",
+    "length": "Bevel length",
+    "land": "Central land",
+    "edge": "Edge thickness",
+}
+PARAMETERS = {
+    "plate": ("bore",),
+    "cylinder": ("bore",),
+    "cone": ("entrance", "exit"),
+    "single": ("bore", "mouth", "length"),
+    "double": ("bore", "entrance", "exit", "land"),
+    "knife": ("bore", "mouth", "edge"),
+    "custom": (),
+}
+
+
+def number_text(value):
+    """Shortest round-tripping value, including off-center imported stations."""
+    text = str(value)
+    return text[:-2] if text.endswith(".0") else text
+
+
+def baffle_body(kind, values, side, stations, placement):
+    """Build only supported analytical shapes. The constructors validate dimensions."""
+    outer = values["outer"]
+    if kind == "custom":
+        return ProfileBaffle(profile=AxisymmetricProfile(outer, stations), **placement)
+    t = values["thickness"]
+    bore = values.get("bore")
+    if kind == "plate":
+        return Plate(
+            outline="ellipse",
+            outer=(outer, outer),
+            opening="ellipse",
+            hole=(bore, bore),
+            thickness=t,
+            **placement,
+        )
+    if t <= 0:
+        raise ValueError("A profile needs positive thickness. Use a Plate for a thin sheet.")
+    if any(
+        values[key] <= bore
+        for key in ("mouth", "entrance", "exit")
+        if key in values and bore is not None
+    ):
+        raise ValueError("Bevel radii must exceed the bore radius.")
+    if kind == "cylinder":
+        profile = AxisymmetricProfile.cylinder(outer, bore, t)
+    elif kind == "cone":
+        profile = AxisymmetricProfile.cone(outer, values["entrance"], values["exit"], t)
+    elif kind == "single":
+        profile = AxisymmetricProfile.single_bevel(
+            outer, bore, values["mouth"], t, bevel_length=values["length"], side=side
+        )
+    elif kind == "double":
+        if not 0 < values["land"] < t:
+            raise ValueError("Central land must be positive and shorter than the thickness.")
+        profile = AxisymmetricProfile.double_bevel(
+            outer, bore, values["entrance"], values["exit"], t, land_thickness=values["land"]
+        )
+    elif kind == "knife":
+        if not 0 < values["edge"] < t:
+            raise ValueError("Edge thickness must be positive and shorter than the body.")
+        profile = AxisymmetricProfile.knife_edge(
+            outer, bore, values["mouth"], t, values["edge"], side=side
+        )
+    else:
+        raise ValueError("Choose a supported bore geometry.")
+    return ProfileBaffle(profile=profile, **placement)
+
+
+class StationField(QLineEdit):
+    """Keep row selection and keyboard focus aligned after insertions and removals."""
+
+    def __init__(self, table, value):
+        super().__init__(number_text(value))
+        self.table = table
+        self.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+    def focusInEvent(self, event):
+        index = self.table.indexAt(self.geometry().center())
+        if index.isValid():
+            self.table.setCurrentCell(index.row(), index.column())
+        super().focusInEvent(event)
+
+
+class BaffleEditor(QDialog):
+    """Transactional editor for one placed absorber, independent of the host viewport."""
+
+    def __init__(self, parent, part, *, creating=False, other_names=()):
+        super().__init__(parent)
+        self.setWindowTitle("Baffle design   —   VanePlan")
+        self.setStyleSheet(BAFFLE_STYLE)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1140, screen.width() - 32), min(665, screen.height() - 55))
+        self.original = part
+        self.other_names = set(other_names)
+        self.fields = {}
+        self.rows = {}
+        self.draft = None
+        self.loading = True
+        body = part.optic.plate
+        display = BaffleDisplay.of(body)
+        self.last_valid = display
+        self.kind = "plate" if isinstance(body, Plate) else part.baffle_kind or "custom"
+        if self.kind not in BORES or (part.profiled and self.kind == "plate"):
+            self.kind = "custom"
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 9, 10, 9)
+        root.setSpacing(8)
+        name = self.field("name", part.name, "Component name")
+        name.setMaximumWidth(260)
+        root.addLayout(
+            line(
+                label("Baffle design", "font-size:17px;font-weight:bold;color:#173d75"),
+                label(part.id, "font-size:13px;font-weight:bold;color:#0754b8;padding:0 6px"),
+                name,
+                None,
+                label("Perfect absorber    /    mm, degrees", "color:#4e5b6a"),
+            )
+        )
+        content = QHBoxLayout()
+        content.setSpacing(8)
+        root.addLayout(content, 1)
+        self.make_controls(content, body, display)
+        self.make_drawings(content)
+        self.feedback = label()
+        self.feedback.setWordWrap(True)
+        self.feedback.setMinimumHeight(36)
+        self.save = QPushButton("Add baffle" if creating else "Apply baffle")
+        self.save.setObjectName("apply")
+        self.save.setDefault(True)
+        self.save.clicked.connect(self.accept)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        footer = line(self.feedback, cancel, self.save)
+        footer.setStretch(0, 1)
+        root.addLayout(footer)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+        self.set_stations(display.stations, self.kind == "custom")
+        self.mode.setCurrentIndex(self.mode.findData(self.kind))
+        self.select_fields()
+        self.loading = False
+        self.refresh()
+        # A preset label is only an editing hint. Reopen as exact custom
+        # stations if its parameters cannot reconstruct every stored bit.
+        if (
+            part.profiled
+            and self.kind != "custom"
+            and (not self.draft or self.draft.optic.plate != body)
+        ):
+            self.loading = True
+            self.set_stations(display.stations, True)
+            self.mode.setCurrentIndex(self.mode.findData("custom"))
+            self.kind = "custom"
+            self.select_fields()
+            self.loading = False
+            self.refresh()
+        self.setTabOrder(name, self.mode)
+
+    def field(self, key, value, title):
+        e = QLineEdit(value if isinstance(value, str) else number_text(value))
+        e.setAccessibleName(title)
+        if key != "name":
+            e.setAlignment(Qt.AlignmentFlag.AlignRight)
+        e.setMinimumWidth(42)
+        e.textChanged.connect(self.refresh)
+        self.fields[key] = e
+        return e
+
+    def pane(self, layout, title, stretch=0):
+        pane = QFrame()
+        pane.setObjectName("pane")
+        layout.addWidget(pane, stretch)
+        box = QVBoxLayout(pane)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        header = label(title)
+        header.setProperty("heading", True)
+        box.addWidget(header)
+        return box
+
+    def make_controls(self, layout, body, b):
+        panel = self.pane(layout, "Geometry & placement")
+        panel.parentWidget().setFixedWidth(272)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        form = QWidget()
+        scroll.setWidget(form)
+        panel.addWidget(scroll)
+        column = QVBoxLayout(form)
+        column.setContentsMargins(10, 6, 10, 8)
+        column.setSpacing(5)
+
+        def heading(title):
+            l = label(title)
+            l.setProperty("minor", True)
+            column.addWidget(l)
+
+        heading("BORE TYPE")
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("Bore type")
+        for key, title in BORES.items():
+            self.mode.addItem(title, key)
+        self.mode.currentIndexChanged.connect(self.change_kind)
+        column.addWidget(self.mode)
+        self.side = QComboBox()
+        self.side.setAccessibleName("Bevel side")
+        for title, side in (("Entrance", "front"), ("Exit", "back"), ("Both faces", "both")):
+            self.side.addItem(title, side)
+        self.side.currentIndexChanged.connect(self.refresh)
+        heading("DIMENSIONS   /   mm")
+        a, c = b.stations[0][1], b.stations[-1][1]
+        one_sided = a != c
+        front = a > c
+        side = "front" if front else "back"
+        if self.kind == "knife" and not one_sided:
+            side = "both"
+        self.side.setCurrentIndex(self.side.findData(side))
+        t = b.thickness
+        r = min(value for z, value in b.stations)
+        length = t
+        if len(b.stations) > 2:
+            length = (
+                b.stations[1][0] - b.stations[0][0]
+                if front
+                else b.stations[-1][0] - b.stations[-2][0]
+            )
+        land = sum(
+            zb - za for (za, ra), (zb, rb) in zip(b.stations, b.stations[1:]) if ra == rb == r
+        )
+        values = dict(
+            outer=b.outer,
+            thickness=t,
+            bore=r,
+            entrance=a,
+            exit=c,
+            mouth=max(a, c),
+            length=length,
+            land=land,
+            edge=land,
+        )
+        for key, title in DIMENSIONS.items():
+            caption = label(title)
+            caption.setMinimumWidth(115)
+            e = self.field(key, values[key], title + " in mm")
+            column.addLayout(line(caption, e))
+            self.rows[key] = (caption, e)
+        self.side_title = label("Bevel side")
+        self.side_title.setMinimumWidth(115)
+        column.addLayout(line(self.side_title, self.side))
+        self.advice = label("", "color:#465a6f;font-size:11px;padding:2px 0")
+        self.advice.setWordWrap(True)
+        column.addWidget(self.advice)
+        heading("LOCAL ORIGIN   /   mm")
+
+        def triple(keys, values):
+            grid = QGridLayout()
+            grid.setSpacing(4)
+            for i, (k, v) in enumerate(zip(keys, values)):
+                grid.addWidget(label(k), 0, i)
+                grid.addWidget(self.field(k, v, k), 1, i)
+                grid.setColumnStretch(i, 1)
+            column.addLayout(grid)
+
+        triple("XYZ", body.center)
+        heading("ORIENTATION   /   degrees")
+        triple(("Azimuth", "Elevation", "Roll"), (body.az, body.el, body.roll))
+        self.normal = label("", "color:#173d75;font-weight:bold;padding:5px 0")
+        column.addWidget(self.normal)
+        order = label(
+            "World Z → local −U → local +z.\nXYZ locates z = 0, even outside the solid.",
+            "font-size:11px;color:#465a6f",
+        )
+        order.setWordWrap(True)
+        column.addWidget(order)
+        column.addStretch()
+
+    def make_drawings(self, content):
+        middle = self.pane(content, "Axial section   A–A     /     mm", 1)
+        self.section = BaffleSection()
+        middle.addWidget(self.section, 1)
+        self.equal = QCheckBox("Equal scale")
+        self.equal.toggled.connect(self.scale_section)
+        self.flip = QPushButton("Reverse bore")
+        self.flip.setToolTip(
+            "Exchange entrance and exit about the axial midpoint. Keep the pose and axial range."
+        )
+        self.flip.clicked.connect(self.reverse)
+        tools = line(self.equal, None, self.flip)
+        tools.setContentsMargins(10, 6, 10, 6)
+        middle.addLayout(tools)
+        self.summary = label(
+            "",
+            "border-top:1px solid #d3d9e1;background:#edf3fa;color:#173d75;font-weight:bold;padding:9px",
+        )
+        self.summary.setAlignment(CENTER)
+        middle.addWidget(self.summary)
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        content.addLayout(right)
+        view = self.pane(right, "3D preview   /   local frame", 11)
+        view.parentWidget().setFixedWidth(269)
+        self.preview = BafflePreview()
+        view.addWidget(self.preview, 1)
+        angles = QHBoxLayout()
+        angles.setContentsMargins(6, 5, 6, 6)
+        angles.setSpacing(5)
+        for caption, angle in (("Entrance", 0), ("Oblique", 53), ("Exit", 180)):
+            button = QPushButton(caption)
+            button.clicked.connect(lambda checked=False, a=angle: self.preview.orient(a))
+            angles.addWidget(button)
+        view.addLayout(angles)
+        table = self.pane(right, "Bore stations   /   mm", 10)
+        table.parentWidget().setFixedWidth(269)
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Local z", "Radius"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(27)
+        self.table.currentCellChanged.connect(self.focus_station)
+        self.table.setMinimumHeight(98)
+        table.addWidget(self.table, 1)
+        self.insert = QPushButton("+ Station")
+        self.remove = QPushButton("Remove")
+        self.copy = QPushButton("Edit as custom profile")
+        self.insert.clicked.connect(self.insert_station)
+        self.remove.clicked.connect(self.delete_station)
+        self.copy.clicked.connect(lambda: self.mode.setCurrentIndex(self.mode.findData("custom")))
+        buttons = line(self.copy, self.insert, self.remove)
+        buttons.setContentsMargins(6, 5, 6, 6)
+        table.addLayout(buttons)
+
+    def scale_section(self, value):
+        self.section.equal = value
+        self.section.update()
+
+    def focus_station(self, i, *args):
+        self.section.station = i
+        self.section.update()
+        self.remove.setEnabled(i >= 0 and self.table.rowCount() > 2)
+
+    def set_stations(self, stations, editable):
+        with QSignalBlocker(self.table):
+            self.table.clearContents()
+            self.table.setRowCount(len(stations))
+            for i, row in enumerate(stations):
+                for j, v in enumerate(row):
+                    item = QTableWidgetItem(number_text(v))
+                    item.setTextAlignment(CENTER)
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self.table.setItem(i, j, item)
+                    if editable:
+                        e = StationField(self.table, v)
+                        e.setAccessibleName(
+                            f"Station {i+1} " + ("radius" if j else "axial coordinate")
+                        )
+                        e.textChanged.connect(self.refresh)
+                        self.table.setCellWidget(i, j, e)
+        self.focus_station(-1)
+
+    def custom_rows(self):
+        return tuple(
+            tuple(self.number(self.table.cellWidget(i, j), f"Station {i+1}") for j in (0, 1))
+            for i in range(self.table.rowCount())
+        )
+
+    def insert_station(self):
+        if not self.draft:
+            return
+        rows = list(self.draft.optic.plate.profile.stations)
+        i = self.table.currentRow()
+        if i < 0:
+            i = len(rows) - 2
+        if i == len(rows) - 1:
+            z, r = rows[i]
+            rows.append((z + (z - rows[i - 1][0]), r))
+        else:
+            rows.insert(i + 1, tuple((a + b) / 2 for a, b in zip(rows[i], rows[i + 1])))
+        self.set_stations(rows, True)
+        self.table.setCurrentCell(i + 1, 0)
+        self.table.cellWidget(i + 1, 0).setFocus()
+        self.table.cellWidget(i + 1, 0).selectAll()
+        self.refresh()
+
+    def delete_station(self):
+        i = self.table.currentRow()
+        if i >= 0 and self.table.rowCount() > 2:
+            self.table.removeRow(i)
+            for row in range(i, self.table.rowCount()):
+                for j, caption in enumerate(("axial coordinate", "radius")):
+                    self.table.cellWidget(row, j).setAccessibleName(f"Station {row+1} {caption}")
+            self.refresh()
+
+    def select_fields(self):
+        k = self.kind
+        for key, pair in self.rows.items():
+            visible = (
+                key == "outer" or (key == "thickness" and k != "custom") or key in PARAMETERS[k]
+            )
+            for widget in pair:
+                widget.setVisible(visible)
+        for widget in (self.side, self.side_title):
+            widget.setVisible(k in ("single", "knife"))
+        self.side.model().item(2).setEnabled(k == "knife")
+        self.insert.setVisible(k == "custom")
+        self.remove.setVisible(k == "custom")
+        self.copy.setVisible(k != "custom")
+        self.advice.setText(
+            {
+                "plate": "Thickness 0 gives an annular sheet.",
+                "cylinder": "Straight bore with a positive thickness.",
+                "cone": "Entrance is at minimum z. Reverse to swap radii.",
+                "single": "Bevel length runs parallel to the local axis.",
+                "double": "The two bevels share the length outside the central land equally.",
+                "knife": "Edge thickness is the finite axial land at the minimum radius.",
+                "custom": "Edit the station table in increasing z. Each radius must lie inside the outer wall.",
+            }[k]
+        )
+
+    def change_kind(self):
+        if self.loading:
+            return
+        old = self.last_valid
+        self.loading = True
+        self.kind = k = self.mode.currentData()
+        if old is not None:
+            if k == "custom":
+                self.set_stations(old.stations, True)
+            else:
+                r = min(v for _, v in old.stations)
+                t = old.thickness or 4.0
+                a, c = old.stations[0][1], old.stations[-1][1]
+                mouth = min(r * 2, (r + old.outer) / 2)
+                values = dict(
+                    thickness=t,
+                    bore=r,
+                    entrance=a if k == "cone" or a > r else mouth,
+                    exit=c if c > r or k == "cone" and a != c else mouth,
+                    mouth=max(a, c) if a != c else mouth,
+                    length=t / 4,
+                    land=t / 8,
+                    edge=t / 40,
+                )
+                self.side.setCurrentIndex(2 if k == "knife" else int(a <= c))
+                for key, v in values.items():
+                    self.fields[key].setText(number_text(v))
+        self.select_fields()
+        self.loading = False
+        self.refresh()
+
+    def reverse(self):
+        b = self.section.body
+        if not self.draft:
+            return
+        self.loading = True
+        if self.kind == "custom":
+            start, end = b.stations[0][0], b.stations[-1][0]
+            rows = [(math.fsum((start, end, -z)), r) for z, r in reversed(b.stations)]
+            self.set_stations(rows, True)
+        elif self.kind in ("single", "knife"):
+            self.side.setCurrentIndex(1 - self.side.currentIndex())
+        else:
+            a, c = self.fields["entrance"], self.fields["exit"]
+            left, right = a.text(), c.text()
+            a.setText(right)
+            c.setText(left)
+        self.loading = False
+        self.refresh()
+
+    @staticmethod
+    def number(field, key):
+        try:
+            v = float(field.text())
+            if not math.isfinite(v):
+                raise ValueError
+            return v
+        except ValueError:
+            raise ValueError(f"{key} must be a finite number.") from None
+
+    def value(self):
+        name = self.fields["name"].text().strip()
+        if not name or len(name) > 80 or name in self.other_names:
+            raise ValueError("Use a unique component name of 1 to 80 characters.")
+        obj = self.original.optic
+
+        def value(key):
+            return self.number(self.fields[key], DIMENSIONS.get(key, key))
+
+        placement = dict(
+            name=obj.plate.name,
+            center=tuple(value(k) for k in "XYZ"),
+            az=value("Azimuth"),
+            el=value("Elevation"),
+            roll=value("Roll"),
+        )
+        if self.kind == "plate" and abs(placement["el"]) > 90:
+            raise ValueError("Plate elevation must be between −90° and +90°.")
+        keys = ["outer", *PARAMETERS[self.kind]]
+        if self.kind != "custom":
+            keys.append("thickness")
+        dimensions = {key: value(key) for key in keys}
+        stations = self.custom_rows() if self.kind == "custom" else ()
+        body = baffle_body(self.kind, dimensions, self.side.currentData(), stations, placement)
+        if isinstance(body, Plate) and isinstance(obj.plate, Plate):
+            # Plate snapshots retain JSON integers. Preserve the representation
+            # of untouched fields so editing one dimension changes only that key.
+            changes = {
+                k: getattr(body, k)
+                for k in ("center", "az", "el", "roll", "outer", "hole", "thickness")
+                if getattr(body, k) != getattr(obj.plate, k)
+            }
+            body = replace(obj.plate, **changes)
+        return replace(
+            self.original,
+            name=name,
+            optic=replace(obj, plate=body),
+            baffle_kind=None if self.kind in ("plate", "custom") else self.kind,
+        )
+
+    def refresh(self):
+        if self.loading:
+            return
+        try:
+            self.draft = self.value()
+        except (ValueError, OverflowError) as error:
+            self.draft = None
+            self.feedback.setStyleSheet("color:#a82020;font-weight:bold")
+            self.feedback.setText(str(error))
+            self.summary.setText("Invalid dimensions   /   Preview unavailable")
+            if self.kind != "custom":
+                self.set_stations((), False)
+            self.normal.setText("")
+            b = None
+        else:
+            obj = self.draft.optic.plate
+            b = BaffleDisplay.of(obj)
+            self.last_valid = b
+            self.mode.model().item(self.mode.findData("custom")).setEnabled(bool(b.thickness))
+            self.normal.setText("N     " + "     ".join(f"{v: .4f}" for v in obj.axes[:, 2]))
+            if self.kind != "custom":
+                self.set_stations(b.stations, False)
+            off_center = b.stations[0][0] != -b.stations[-1][0]
+            self.mode.setEnabled(not off_center)
+            self.feedback.setStyleSheet("color:#334e69")
+            self.feedback.setText(
+                "Off-center stations retained. Edit z directly. Centered presets are unavailable."
+                if off_center
+                else "Draft only. Applying changes updates the optical scene and clears previous results."
+            )
+            self.summary.setText(
+                f"Entrance R {b.stations[0][1]:.6g}     →     Exit R {b.stations[-1][1]:.6g}     ·     {b.thickness:.6g} mm thick"
+            )
+        for widget in (self.preview, self.section):
+            widget.body = b
+            widget.update()
+        self.save.setEnabled(bool(b))
+        self.insert.setEnabled(bool(b) and self.table.rowCount() < 256)
+        self.copy.setEnabled(bool(b and b.thickness))
+        self.flip.setEnabled(
+            bool(b)
+            and (
+                self.kind in ("custom", "cone", "double", "single")
+                or self.kind == "knife"
+                and self.side.currentData() != "both"
+            )
+        )
+
+    def accept(self):
+        self.refresh()
+        if self.draft:
+            super().accept()

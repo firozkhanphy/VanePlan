@@ -17,7 +17,7 @@ python -m pip install .
 python -m optical_trace --output comparison.json
 ```
 
-The example is synthetic. The installed command is `vaneplan-trace`. The existing desktop and its saved scenes retain the separate prescribed diffuse transfer and beam clearance workflows.
+The example is synthetic. The installed command is `vaneplan-trace`. In the source desktop, [build the optical experiment and design a baffle](docs/desktop-trace.md#design-a-baffle) with **Optical trace → + Add → Design baffle…**. Compare a cylinder, cone, bevel, finite knife edge or custom bore against a captured baseline. Existing bench files use the separate prescribed diffuse transfer and beam clearance workflows.
 
 ## Start with the optical bench
 

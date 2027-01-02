@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import scipy
 
+import baffle_profile
 import bench
 
 from .model import MODEL, Absorber, Detector, Face, Frame, Laser, Mirror, Scene, Settings
@@ -16,19 +17,44 @@ from .result import Ledger
 from .transport import propagate
 
 
+def _surface_snapshot(surface):
+    if isinstance(surface, Absorber) and type(surface.plate) is baffle_profile.ProfileBaffle:
+        return dict(
+            kind="Absorber",
+            id=surface.id,
+            geometry="profile",
+            baffle=surface.plate.to_dict(),
+        )
+    return dict(kind=type(surface).__name__, **asdict(surface))
+
+
 def scene_from_snapshot(snapshot: dict) -> Scene:
     """Reconstruct only this trace model. Never infer optical components from a bench file."""
+    if not isinstance(snapshot, dict):
+        raise ValueError("Expected an optical trace scene with model " + MODEL)
     if snapshot.get("model") != MODEL or set(snapshot) != {"model", "laser", "surfaces"}:
         raise ValueError("Expected an optical trace scene with model " + MODEL)
     laser = dict(snapshot["laser"])
     laser["frame"] = Frame(**laser["frame"])
     objects = []
     for surface in snapshot["surfaces"]:
+        if not isinstance(surface, dict) or "kind" not in surface:
+            raise ValueError("Each optical surface must be a JSON object with a kind")
         data = dict(surface)
         kind = data.pop("kind")
         if kind == "Absorber":
-            data["plate"] = bench.Plate(**data["plate"])
-            objects.append(Absorber(**data))
+            if "geometry" not in data:
+                if set(data) != {"id", "plate"}:
+                    raise ValueError("Expected id and plate for a Plate absorber")
+                data["plate"] = bench.Plate(**data["plate"])
+                objects.append(Absorber(**data))
+            elif data.get("geometry") == "profile":
+                if set(data) != {"id", "geometry", "baffle"}:
+                    raise ValueError("Expected id, geometry and baffle for a profile absorber")
+                baffle = baffle_profile.ProfileBaffle.from_dict(data["baffle"])
+                objects.append(Absorber(data["id"], baffle))
+            else:
+                raise ValueError(f"Unsupported absorber geometry {data.get('geometry')!r}")
         elif kind in ("Detector", "Mirror"):
             data["frame"] = Frame(**data["frame"])
             if kind == "Mirror":
@@ -53,7 +79,7 @@ def _revision():
         Path(__file__).with_name(f)
         for f in ("__init__.py", "model.py", "transport.py", "result.py")
     ]
-    files.append(Path(bench.__file__))
+    files.extend((Path(bench.__file__), Path(baffle_profile.__file__)))
     return _digest({f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files})
 
 
@@ -64,7 +90,7 @@ def trace(scene: Scene, settings: Settings = Settings()) -> dict:
     snapshot = dict(
         model=MODEL,
         laser=asdict(scene.laser),
-        surfaces=[dict(kind=type(s).__name__, **asdict(s)) for s in scene.surfaces],
+        surfaces=[_surface_snapshot(s) for s in scene.surfaces],
     )
     snapshot = json.loads(json.dumps(snapshot, allow_nan=False))
     seeds = [
