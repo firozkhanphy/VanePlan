@@ -351,7 +351,7 @@ def estimate_direct_scatter(
                                 total_order,
                             )
                             det_rep_w[det.id][rep_i] += w_sum
-                            det_pix_w[det.id] += p_w / rep_count
+                            det_pix_w[det.id] += p_w
                             det_pix_hits[det.id] += p_h
                             dc = det_counts[det.id]
                             dc[0] += c_n
@@ -406,7 +406,7 @@ def estimate_direct_scatter(
     for det in detectors:
         n = det.pixels
         area = _pixel_area(det)
-        total_pix = det_pix_w[det.id].reshape(n, n)
+        total_pix = (det_pix_w[det.id] / rep_count).reshape(n, n)
         rep_w = det_rep_w[det.id]
         est = estimate(rep_w)
         if not np.isclose(float(total_pix.sum()), est["power_w"], rtol=1e-10, atol=1e-18):
@@ -506,6 +506,24 @@ def compare_estimators(
     nee = estimate_direct_scatter(scene, settings, estimator=estimator)
     t_nee = time.perf_counter() - t1
 
+    mirrors = tuple(s for s in scene.surfaces if isinstance(s, Mirror))
+    post_scatter_specular_possible = (
+        settings.max_specular > 0
+        and len(mirrors) > 1
+        and any(getattr(m, side).specular > 0.0 for m in mirrors for side in ("front", "back"))
+        and any(getattr(m, side).diffuse > 0.0 for m in mirrors for side in ("front", "back"))
+    )
+    path_class_caveat = (
+        "Multiple mirrors with specular and diffuse faces are present (max_specular > 0): "
+        "forward trace() by_scatter_order[1] includes post-scatter specular paths "
+        "(L -> diffuse -> specular -> D) that direct-LOS NEE excludes. "
+        "paired_z_score and difference_nee_minus_forward_w are not apples-to-apples "
+        "if those paths reach a detector."
+        if post_scatter_specular_possible
+        else None
+    )
+    comp_notes = [path_class_caveat] if path_class_caveat is not None else []
+
     comparison = {}
     for det_id, n_det in nee["detectors"].items():
         f_det = fwd["detectors"][det_id]["by_scatter_order"][1]
@@ -542,11 +560,15 @@ def compare_estimators(
             "paired_z_score": z,
             "variance_reduction_factor": vrf,
             "fom_ratio_vs_forward": fom,
+            "path_class_caveat": path_class_caveat,
         }
 
     return {
         "forward_runtime_s": t_fwd,
         "nee_runtime_s": t_nee,
+        "direct_los_path_class_match": not post_scatter_specular_possible,
+        "path_class_caveat": path_class_caveat,
+        "diagnostics": comp_notes,
         "forward": fwd,
         "nee": nee,
         "comparison": comparison,

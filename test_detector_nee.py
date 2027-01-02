@@ -265,6 +265,39 @@ class DetectorNeeValidation(unittest.TestCase):
         self.assertNotIn("estimator_schema", fwd)
         self.assertNotIn("counts_as_physical_ledger", fwd)
 
+    def test_compare_estimators_flags_post_scatter_specular_path_class(self):
+        # D sits on the plane x=8 facing -x; M1 is strictly behind D at x=10, so direct
+        # M1 -> D LOS is impossible (NEE == 0), while L -> M1(diffuse) -> M2(specular) -> D
+        # reaches D's front face and appears in trace()'s by_scatter_order[1].
+        laser = Laser("L", Frame((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), power_w=1.0)
+        m1 = Mirror("M1", Frame((10.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), 3.0, front=Face(0.0, 1.0))
+        m2 = Mirror("M2", Frame((0.0, 10.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), 6.0, front=Face(1.0, 0.0))
+        det = Detector("D", Frame((8.0, 18.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), 5.0, pixels=4)
+        res = compare_estimators(
+            Scene(laser, (m1, m2, det)),
+            Settings(order=12, replicates=4, seed=17, max_specular=1, launch="chief"),
+            estimator=DetectorEstimatorSettings(samples_per_hit=1, seed=2027),
+        )
+        c = res["comparison"]["D"]
+        self.assertFalse(res["direct_los_path_class_match"])
+        self.assertIsNotNone(res["path_class_caveat"])
+        self.assertIn("diffuse -> specular -> D", res["path_class_caveat"])
+        self.assertIn(res["path_class_caveat"], res["diagnostics"])
+        self.assertEqual(c["path_class_caveat"], res["path_class_caveat"])
+        self.assertEqual(c["nee_power_w"], 0.0)
+        self.assertEqual(c["nee_visible_connections"], 0)
+        self.assertGreater(c["forward_power_w"], 0.0)
+        self.assertGreater(c["forward_hits"], 0)
+
+        # Single-mirror scene has no post-scatter specular path-class mismatch.
+        single = compare_estimators(
+            experiment(False, pixels=4),
+            Settings(order=6, replicates=2, seed=17, max_specular=1, launch="chief"),
+        )
+        self.assertTrue(single["direct_los_path_class_match"])
+        self.assertIsNone(single["path_class_caveat"])
+        self.assertIsNone(single["comparison"]["D2"]["path_class_caveat"])
+
 
 if __name__ == "__main__":
     unittest.main()
