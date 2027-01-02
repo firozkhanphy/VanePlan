@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
 
 import optical_trace as optical
+from baffle_profile import ProfileBaffle
 from bench import Plate
 
 
@@ -289,10 +290,18 @@ class Part:
 
     name: str
     optic: optical.Laser | optical.Mirror | optical.Detector | optical.Absorber
+    # Optional UI hint only. Optical snapshots always carry the exact stations.
+    baffle_kind: str | None = None
 
     @property
     def id(self):
         return self.optic.id
+
+    @property
+    def profiled(self):
+        return isinstance(self.optic, optical.Absorber) and isinstance(
+            self.optic.plate, ProfileBaffle
+        )
 
 
 PROJECT_FORMAT = "vaneplan.desktop-trace/1"
@@ -313,7 +322,11 @@ class TraceProject:
         for part in self.parts:
             if not isinstance(part.name, str) or not part.name.strip() or len(part.name) > 80:
                 raise ValueError("Use component names of 1 to 80 characters.")
-            if isinstance(part.optic, optical.Absorber):
+            if part.baffle_kind is not None and (
+                not part.profiled or not isinstance(part.baffle_kind, str)
+            ):
+                raise ValueError("Invalid profile editor label.")
+            if isinstance(part.optic, optical.Absorber) and not part.profiled:
                 plate = part.optic.plate
                 if (
                     type(plate) is not Plate
@@ -338,6 +351,10 @@ class TraceProject:
             obj = part.optic
             if isinstance(obj, optical.Laser):
                 laser = asdict(obj)
+            elif part.profiled:
+                surfaces.append(
+                    dict(kind="Absorber", id=obj.id, geometry="profile", baffle=obj.plate.to_dict())
+                )
             else:
                 surfaces.append(dict(kind=type(obj).__name__, **asdict(obj)))
         return dict(
@@ -358,6 +375,9 @@ class TraceProject:
             settings=asdict(self.settings),
             components=[dict(id=p.id, name=p.name) for p in self.parts],
         )
+        for entry, part in zip(doc["components"], self.parts):
+            if part.baffle_kind:
+                entry["baffle_kind"] = part.baffle_kind
         if scene["laser"] is None:
             doc["draft_surfaces"] = scene["surfaces"]
         else:
@@ -371,7 +391,8 @@ class TraceProject:
             raise ValueError("Expected a VanePlan JSON object.")
         if data.get("baffles"):
             raise ValueError(
-                "Profile baffles are headless only. Use the bench CLI to inspect this file."
+                "This is a legacy bench with profile baffles. Use the bench CLI for this file. "
+                "Optical trace accepts laser scenes with profile absorbers."
             )
         if "schema" in data or "design" in data:
             raise ValueError(
@@ -404,17 +425,9 @@ class TraceProject:
             raise ValueError(
                 "Expected an optical project, a single optical trace report or a supported scene snapshot."
             )
-        for obj in snapshot["surfaces"]:
-            if (
-                obj.get("kind") not in {"Mirror", "Detector", "Absorber"}
-                or obj.get("kind") == "Absorber"
-                and set(obj) != {"kind", "id", "plate"}
-                or "profile" in obj
-                or "profile" in obj.get("plate", {})
-            ):
-                raise ValueError(
-                    "Profile absorbers and unknown surfaces cannot be edited here. Only circular Plate stops are supported. Use the headless engine for this file."
-                )
+        # Delegate the tagged Plate/profile union and validation to the public decoder.
+        if not isinstance(snapshot.get("surfaces"), list):
+            raise ValueError("Expected an array of optical surfaces.")
         scene = optical.scene_from_snapshot(snapshot)
         settings = (
             optical.Settings(**data["settings"])
@@ -425,7 +438,10 @@ class TraceProject:
         if not draft:
             objects = {scene.laser.id: scene.laser, **objects}
         if project:
-            parts = tuple(Part(entry["name"], objects[entry["id"]]) for entry in data["components"])
+            parts = tuple(
+                Part(entry["name"], objects[entry["id"]], entry.get("baffle_kind"))
+                for entry in data["components"]
+            )
             if len(parts) != len(objects):
                 raise ValueError("Project component list does not match the scene.")
         else:
