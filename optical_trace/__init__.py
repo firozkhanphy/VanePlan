@@ -25,6 +25,12 @@ from .nee import (
     compare_estimators,
     estimate_direct_scatter,
 )
+from .overlap import (
+    OVERLAP_SCHEMA,
+    OverlapAccumulator,
+    SpatialOverlap,
+    compare_spatial_overlap,
+)
 from .result import Ledger
 from .transport import propagate
 
@@ -89,7 +95,14 @@ def _revision():
     # Fingerprint the actual solver, including installed copies without a Git checkout.
     files = [
         Path(__file__).with_name(f)
-        for f in ("__init__.py", "model.py", "transport.py", "result.py", "illumination.py")
+        for f in (
+            "__init__.py",
+            "model.py",
+            "transport.py",
+            "result.py",
+            "illumination.py",
+            "overlap.py",
+        )
     ]
     files.extend((Path(bench.__file__), Path(baffle_profile.__file__)))
     return _digest({f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files})
@@ -100,11 +113,13 @@ def trace(
     settings: Settings = Settings(),
     *,
     baffle_diagnostics: bool | BaffleDiagnostics | None = False,
+    overlap: SpatialOverlap | None = None,
 ) -> dict:
     """Return a JSON-ready optical trace. One physical cosine child per first diffuse split."""
     if not isinstance(scene, Scene) or not isinstance(settings, Settings):
         raise TypeError("Expected optical_trace.Scene and optical_trace.Settings")
     diag_cfg = resolve_diagnostics_config(baffle_diagnostics)
+    overlap_acc = OverlapAccumulator(scene, settings, overlap) if overlap is not None else None
     snapshot = dict(
         model=MODEL,
         laser=asdict(scene.laser),
@@ -122,16 +137,21 @@ def trace(
         else None
     )
     for i, seed in enumerate(seeds):
+        def _record(path, rep=i):
+            ledger.record(rep, path)
+            if overlap_acc is not None:
+                overlap_acc.record(rep, path)
+
         if tracker is not None:
             propagate(
                 scene,
                 settings,
                 seed,
-                lambda path: ledger.record(i, path),
-                absorber_callback=lambda path, meta: tracker.record(i, path, meta),
+                _record,
+                absorber_callback=lambda path, meta, rep=i: tracker.record(rep, path, meta),
             )
         else:
-            propagate(scene, settings, seed, lambda path: ledger.record(i, path))
+            propagate(scene, settings, seed, _record)
     out = dict(
         model=MODEL,
         scene=snapshot,
@@ -161,4 +181,6 @@ def trace(
     )
     if tracker is not None:
         out.update(tracker.result(ledger.families, scene.laser.power_w))
+    if overlap_acc is not None:
+        out["spatial_overlap"] = overlap_acc.result(out["detectors"][overlap.detector_id])
     return out

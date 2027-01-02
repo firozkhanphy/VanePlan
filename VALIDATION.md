@@ -235,6 +235,19 @@ Values show the mean and one standard error across scrambles. The two 3 mm estim
 3. **Ranking.** Give candidate A 10 µW total scatter with 1 µW inside, and B 4 µW total with 3 µW inside. With both feasible and exact weights choose A. Reject A if it blocks the required science path. Keep unscattered watts out of the score. For every replicate require inside + outside = total scatter within reduction roundoff. Flag a truncated footprint or changed reference.
 4. **Comparison.** Trace absent, intercepting and moved-clear designs with identical settings. Retain per-replicate powers, hit support, paired differences and reference throughput through save and replay. Zero sampled contributions alone cannot establish a winner. Test direct estimates only on matched paths. Include a post-scatter reflection fixture that prevents treating direct-only power as total scatter.
 
+**Observed on `feature/spatial-overlap-power` (base `90ea9b9`, 2 January 2027).** Linux x86-64, Python 3.12.16, NumPy 2.6.0, SciPy 1.18.1; `python -m unittest -v test_spatial_overlap` ([API and schema guide](docs/spatial-overlap.md)). Physical `D2.radius_mm = 10 mm` remained fixed. With `Settings(order=12, replicates=8, seed=17)`:
+
+| Launch | Mask `r` (mm) | No stop (µW, hits) | Thin stop (µW, hits) | Paired decrease (µW) | Analytic chief ref (no / stop, µW) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `chief` | 3 | 0.854492 ± 0.079914 (28) | 0.854492 ± 0.079914 (28) | 0.000000 ± 0.000000 | 0.898383 / 0.898383 |
+| `chief` | 5 | 2.563477 ± 0.216408 (84) | 1.647949 ± 0.110636 (54) | 0.915527 ± 0.158154 | 2.487562 / 1.594896 |
+| `chief` | 10 | 9.704590 ± 0.119871 (318) | 1.647949 ± 0.110636 (54) | 8.056641 ± 0.172633 | 9.803922 / 1.594896 |
+| `gaussian` | 3 | 0.701904 ± 0.085543 (23) | 0.671387 ± 0.076512 (22) | 0.030518 ± 0.030518 | N/A (extended beam) |
+| `gaussian` | 5 | 2.563477 ± 0.138415 (84) | 1.281738 ± 0.151274 (42) | 1.281738 ± 0.171085 | N/A (extended beam) |
+| `gaussian` | 10 | 10.131836 ± 0.145902 (332) | 1.373291 ± 0.137933 (45) | 8.758545 ± 0.218549 | N/A (extended beam) |
+
+In every case `D1` unscattered loss was `0 W` and `inside + outside == total_scattered` per replicate. At `r = 3 mm` and `5 mm` forward Monte Carlo hit counts fell below 100 and triggered `weak_baseline_overlap`; `r = 10 mm` (318/332 hits) did not. In the coaxial ranking-reversal fixture (`order=12, replicates=4, chief`, mask `r = 3 mm`), central disk A gave `10.9863 mW` inside / `428.4058 mW` total while annular stop B gave `82.5806 mW` inside / `112.1826 mW` total. Automated tests also cover rim inclusion, rotated/offset frames, same-pixel splitting (`pixels=1`), pixel/example invariance, all five clipping states, post-scatter specular inclusion (`L -> diffuse -> specular -> D`), science-beam blocking, absent vs. moved-clear zero difference, truncation/single-replicate/zero-hit flags, strict comparison rejection, and JSON save/replay.
+
 ## V5 · Future physics and CAD gates
 
 These are proposed acceptance problems. The v0.3.0 bench cannot execute them.

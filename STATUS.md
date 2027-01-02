@@ -2,12 +2,13 @@
 
 ## **Current handoff**
 
-**2 January 2027** · [Verified main 09fdaf9](https://github.com/firozkhanphy/VanePlan/tree/09fdaf90b96311a5a097cdca140e848dea5c8475) · [Live PRs](https://github.com/firozkhanphy/VanePlan/pulls) · [Released v0.3.0](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0)
+**2 January 2027** · [Verified main 90ea9b9](https://github.com/firozkhanphy/VanePlan/tree/90ea9b93f0625f7815ede47a4d9c167a19aa1696) · [Live PRs](https://github.com/firozkhanphy/VanePlan/pulls) · [Released v0.3.0](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0)
 
-**Decision.** Optimize baffles for [scattered power inside a defined spatial footprint](ARCHITECTURE.md#spatial-overlap-power) while protecting science throughput and clearance. The current optical trace reports detector powers and maps. A configurable footprint comparison is the next scientific deliverable. No phase or noise calculation is required for it.
+**Decision.** Optimize baffles for [scattered power inside a defined spatial footprint](ARCHITECTURE.md#spatial-overlap-power) while protecting science throughput and clearance. PR #19 (`90cd674`) aligned project priorities and PR #13 (`90ea9b9`) merged the technical optical workstation into `main`. Antigravity implemented the opt-in headless [spatial overlap measurement](docs/spatial-overlap.md) on `feature/spatial-overlap-power` (base `90ea9b9`, pending review). No phase or noise calculation is required for it.
 
 ### What runs on this main revision
 
+- [#13](https://github.com/firozkhanphy/VanePlan/pull/13) (`90ea9b9`) merges the technical optical workstation and interactive baffle designer into `main`, keeping the classic workbench available via `--classic`. [#19](https://github.com/firozkhanphy/VanePlan/pull/19) (`90cd674`) records the revised spatial-overlap priority.
 - [#11](https://github.com/firozkhanphy/VanePlan/pull/11), [#12](https://github.com/firozkhanphy/VanePlan/pull/12) and [#15](https://github.com/firozkhanphy/VanePlan/pull/15) connect the laser, finite mirrors, absorbing plates and axisymmetric profiles to circular detectors in the [desktop workbench](docs/desktop-trace.md). Try the [folded mirror comparison](docs/desktop-trace.md#folded-mirror-verification). It measures the entire D2 detector. The older prescribed-source explorer solves a different problem.
 - [#14](https://github.com/firozkhanphy/VanePlan/pull/14) adds optional [baffle illumination by region](docs/baffle-illumination.md) to the headless trace. A baffle absorbs every incident ray. Surface loading and reduction at a detector are different quantities. The transport model permits one scatter generation. Real baffle scatter, arbitrary CAD solids and STEP import remain open.
 - [#16](https://github.com/firozkhanphy/VanePlan/pull/16) adds an optional headless [detector-directed estimator](docs/detector-nee.md) for direct Lambertian scatter. It excludes specular legs after scatter. The forward trace remains the physical power ledger.
@@ -18,11 +19,11 @@
 
 | Owner at this checkpoint | Scope and next action |
 | --- | --- |
-| Codex | [#13](https://github.com/firozkhanphy/VanePlan/pull/13), draft at `8e741df` on `feature/technical-drawing`, includes `48d2f4b`. Codex owns the branch. Maintainer review covers Windows navigation, picking and the distinction between hiding a drawing and excluding a stop from transport. |
-| Antigravity | [#16](https://github.com/firozkhanphy/VanePlan/pull/16), merged at `09fdaf9` from `83d55ba`. Integration complete. No second estimator task assigned. |
-| Coordinator | Reconcile #13 here after its review. Assign one writer for the [headless footprint comparison](ROADMAP.md#near-term-plan) after checking the estimator interface. No parallel implementation or new coherent work is assigned. |
+| Antigravity | `feature/spatial-overlap-power` (based on `90ea9b9`, PR open for review, not merged): adds opt-in circular `SpatialOverlap`, `trace(..., overlap=...)`, `compare_spatial_overlap()`, `test_spatial_overlap.py`, and [docs/spatial-overlap.md](docs/spatial-overlap.md). `overlap.py` is hashed into `engine_sha256`. |
+| Codex | Next after review/merge of `feature/spatial-overlap-power`: consume `SpatialOverlap`, `trace(..., overlap=...)`, and `compare_spatial_overlap()` to display and compare the fixed footprint on detector maps, studies, and exports. |
+| Coordinator / Maintainer | Review `feature/spatial-overlap-power` on Linux and Windows CI; interactive Windows display input on merged #13 remains open for maintainer verification. |
 
-**Checks at this checkpoint.** On Linux with Qt offscreen, `python -m unittest -v` passed all 157 tests on `48d2f4b`. The four files added or changed by #16 match the tested head. Its five targeted tests passed separately. See [main CI](https://github.com/firozkhanphy/VanePlan/actions/runs/53302363432) and [targeted checks](VALIDATION.md#integration-checks). In a separate combination of #13 at `8e741df` with `09fdaf9`, all 25 tests in `test_detector_nee test_technical_view test_baffle_editor` passed offscreen. Interactive Windows input remains unverified. Use the [collaboration rules](AGENTS.md#coordinate-through-github) and live PRs to resume.
+**Checks at this checkpoint.** On `main` `09fdaf9`, [main CI](https://github.com/firozkhanphy/VanePlan/actions/runs/53302363432) passed all 4 jobs (including `windows-desktop`), and `90ea9b9` integrated PR #19 and PR #13. On `feature/spatial-overlap-power`, see the PR description and [spatial overlap validation](VALIDATION.md#spatial-overlap-acceptance) for Linux offscreen test results and limitations. Interactive Windows input remains unverified. Use the [collaboration rules](AGENTS.md#coordinate-through-github) and live PRs to resume.
 
 <details>
 <summary>Desktop branch notes from earlier checkpoints. The current handoff supersedes assignments and review states below.</summary>
