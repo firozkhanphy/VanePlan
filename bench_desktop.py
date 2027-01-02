@@ -50,6 +50,7 @@ from bench import (
     Disk,
     Plate,
     Source,
+    _atomic_text,
     apply_candidate,
     demo,
     frame,
@@ -58,7 +59,16 @@ from bench import (
     write_csv,
 )
 from baffle_profile import AxisymmetricProfile, ProfileBaffle
-from bench_explorer import BaffleEditor, Explorer, MapPanel, SHAPES, TraceResults, power_text
+from bench_explorer import (
+    SHAPES,
+    TUBE_FAILED,
+    BaffleEditor,
+    Explorer,
+    MapPanel,
+    TraceResults,
+    feasibility,
+    power_text,
+)
 from bench_jobs import Activity, Grid, Job, Part, Simulation, TraceProject
 from bench_view import TraceView, View, optical_geometry
 
@@ -196,7 +206,18 @@ CLEARANCE_LABELS = {
     "gaussian_violation": "Gaussian violation",
     "axis_contact": "Axis contact",
     "unresolved": "Unresolved",
+    "tube_reserve_failed": TUBE_FAILED,
 }
+
+
+def sweep_label(row):
+    state = feasibility(row)
+    if state == "Violated":
+        status = row.get("nominal_clearance_status", row.get("clearance_status"))
+        return CLEARANCE_LABELS.get(status, state)
+    if state == "Unresolved" and row.get("tube_reserve_status") == "inconclusive":
+        return "Tube reserve inconclusive"
+    return state
 
 
 class Editor(QDialog):
@@ -291,8 +312,17 @@ class Window(QMainWindow):
         self.order.setCurrentIndex(1)
         self.order.setToolTip("Samples per source and receiver pair")
         base = QWidget()
+        # Keep the original qualification visible on both pages, even during a new run.
+        container = QWidget()
+        self.setCentralWidget(container)
+        pages = QVBoxLayout(container)
+        pages.setContentsMargins(0, 0, 0, 0)
+        self.tube_status = label("")
+        self.tube_status.setWordWrap(True)
+        self.tube_status.setMargin(6)
+        pages.addWidget(self.tube_status)
         self.workspace = QStackedWidget()
-        self.setCentralWidget(self.workspace)
+        pages.addWidget(self.workspace, 1)
         self.workspace.addWidget(base)
         layout = QVBoxLayout(base)
         layout.setContentsMargins(15, 10, 15, 4)
@@ -392,7 +422,7 @@ class Window(QMainWindow):
         )
         self.metrics = []
         metrics = QHBoxLayout()
-        for heading in ["BARE RECEIVER", "WITH BAFFLES", "TRANSMITTED", "MIN. MARGIN"]:
+        for heading in ["BARE RECEIVER", "WITH BAFFLES", "TRANSMITTED", "MIN. NOMINAL MARGIN"]:
             widget = QWidget()
             widget.setStyleSheet("background:#e8eff5;border-radius:5px")
             block = QVBoxLayout(widget)
@@ -406,7 +436,7 @@ class Window(QMainWindow):
         content.addLayout(metrics)
         self.tabs = QTabWidget()
         self.pairs = table(["Source", "Receiver", "Bare", "Received", "Visible rays"])
-        self.checks = table(["Beam", "Baffle", "Margin after reserve", "Clearance"])
+        self.checks = table(["Beam", "Baffle", "Margin after reserve", "Nominal clearance"])
         self.tabs.addTab(self.pairs, "Light transfer")
         self.tabs.addTab(self.checks, "Beam clearance")
         panel = QWidget()
@@ -445,7 +475,7 @@ class Window(QMainWindow):
                 "Angle °",
                 "Scale",
                 "U × V half (mm)",
-                "Margin (mm)",
+                "Nominal margin (mm)",
                 "Received",
                 "Clearance",
             ]
@@ -553,6 +583,7 @@ class Window(QMainWindow):
         self.explore.setEnabled(False)
 
     def refresh(self, key=None, i=None):
+        self.show_tube_status()
         self.tree.clear()
         for k, title in GROUPS.items():
             objs = getattr(self.scene, k)
@@ -577,6 +608,33 @@ class Window(QMainWindow):
             + (" *" if self.dirty() else "")
         )
         self.recompute()
+
+    def show_tube_status(self):
+        source = self.scene.tube_import
+        self.tube_status.setVisible(source is not None)
+        if source is None:
+            self.tube_status.clear()
+            return
+        report = source.report()
+        verdict = {
+            "failed_reserve": "failed",
+            "inconclusive": "inconclusive",
+            "clear": "passed",
+            "no_vanes": "not checked (no vanes)",
+        }[report["status"]]
+        text = f"Original tube reserve {verdict}."
+        if report["vanes"]:
+            limiting = min(report["vanes"], key=lambda v: v["margin_after_reserve_mm"])
+            text += (
+                f" Minimum clearance {limiting['clearance_before_reserve_mm']:+.6g} mm"
+                f" before {report['reserve_mm']:g} mm reserve."
+                f" Margin {limiting['margin_after_reserve_mm']:+.6g} mm."
+            )
+        self.tube_status.setText(text + " Requalify edited layouts in the tube solver.")
+        color = {"failed_reserve": "#b13b2b", "inconclusive": "#9a6700"}.get(
+            report["status"], "#354c64"
+        )
+        self.tube_status.setStyleSheet(f"background:#e8eff5; color:{color}; font-weight:bold")
 
     def samples(self):
         return 10 + 2 * self.order.currentIndex()
@@ -650,13 +708,14 @@ class Window(QMainWindow):
             self.metrics[0].setText("See pairs")
         gap = r["min_margin_mm"]
         overall_status = r.get("clearance_status")
+        nominal = r.get("nominal_clearance_status", overall_status)
         if gap is not None:
-            self.metrics[3].setText(f"{gap:+.4f} mm")
+            self.metrics[3].setText(f"{gap:+.6g} mm")
             color = (
                 "#08776e"
-                if overall_status == "clear"
+                if nominal == "clear"
                 else "#9a6700"
-                if overall_status == "unresolved"
+                if nominal == "unresolved"
                 else "#b13b2b"
             )
             self.metrics[3].setStyleSheet("color:" + color)
@@ -685,12 +744,13 @@ class Window(QMainWindow):
                 for x in r["checks"]
             ],
         )
+        clearance = ""
+        if overall_status not in (None, "clear") and ("tube_import" not in r or overall_status != nominal):
+            clearance = f"{CLEARANCE_LABELS.get(overall_status, 'Unresolved')}.   "
+        if "tube_import" in r:
+            clearance += f"Nominal bench · {CLEARANCE_LABELS.get(nominal, 'No active checks')}.   "
         self.statusBar().showMessage(
-            (
-                f"Clearance status: {CLEARANCE_LABELS.get(overall_status, overall_status)}.   "
-                if overall_status not in (None, "clear")
-                else ""
-            )
+            clearance
             + (
                 "Direct diffuse transfer only. Zero sampled hits do not establish zero light."
                 if pairs
@@ -846,13 +906,12 @@ class Window(QMainWindow):
         )
         if path:
             try:
-                self.saved_text = self.scene.json()
-                Path(path).write_text(self.saved_text, encoding="utf-8")
-                self.saved = self.saved_text
+                self.scene.save(path)
+                self.saved = self.scene.json()
                 self.file = Path(path)
                 self.setWindowTitle("VanePlan   /   " + self.file.name)
-            except OSError as e:
-                self.warn(e)
+            except (OSError, ValueError) as e:
+                self.warn(f"Could not save bench to {path}.\n{e}")
 
     def export(self):
         if self.results is None:
@@ -867,16 +926,15 @@ class Window(QMainWindow):
                 report["pairs"] = [
                     {k: v for k, v in pair.items() if k != "rays"} for pair in report["pairs"]
                 ]
-                Path(path).write_text(
-                    json.dumps(
+                with _atomic_text(path) as stream:
+                    json.dump(
                         {"scene": json.loads(self.scene.json()), "results": report},
+                        stream,
                         indent=2,
                         allow_nan=False,
-                    ),
-                    encoding="utf-8",
-                )
+                    )
             except (OSError, ValueError) as e:
-                self.warn(e)
+                self.warn(f"Could not export report to {path}.\n{e}")
 
     def scan(self):
         if not self.selection() or self.selection()[0] != "plates":
@@ -931,7 +989,7 @@ class Window(QMainWindow):
                         "—" if r["shape"] == "solid" else f"{r['half_u_mm']:.3f} × {r['half_v_mm']:.3f}",
                         f"{r['margin_mm']:+.5f}",
                         power(r["remaining_mw"]) if r["remaining_mw"] else "No hits",
-                        CLEARANCE_LABELS.get(r.get("clearance_status"), "Clear" if r["clear"] else "Unresolved"),
+                        sweep_label(r),
                     )
                     for r in self.rows
                 ],
@@ -948,10 +1006,8 @@ class Window(QMainWindow):
         if not self.rows or j < 0 or self.explorer.plot.selected != j:
             return
         r = self.rows[j]
-        if not r["clear"]:
-            return self.warn(
-                f"Clearance status is {CLEARANCE_LABELS.get(r.get('clearance_status'), 'Unresolved')}. Inspect this case manually."
-            )
+        if feasibility(r) != "Clear":
+            return self.warn(f"{sweep_label(r)}. Inspect this case manually.")
         k, i = self.selection()
         p = self.scene.plates[i]
         p = apply_candidate(p, r)
