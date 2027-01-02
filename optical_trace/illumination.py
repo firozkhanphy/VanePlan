@@ -600,8 +600,10 @@ class _AbsorberAccumulator:
         self.order_watts = np.zeros((2, replicates), dtype=float)
         self.order_branches = [0, 0]
         self.families: dict[tuple, _FamilyStats] = {}
-        self.axes = absorber.plate.axes
-        self.center = np.asarray(absorber.plate.center, dtype=float)
+        p = absorber.plate
+        cardinal = bench._cardinal_axes(p.az, p.el, p.roll)
+        self.axes = p.axes if cardinal is None else cardinal
+        self.center = np.asarray(p.center, dtype=float)
         self._smooth_names = (
             absorber.plate.profile.region_names
             if type(absorber.plate) is baffle_profile.ProfileBaffle

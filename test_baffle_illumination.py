@@ -632,6 +632,84 @@ class BaffleIlluminationValidation(unittest.TestCase):
         r_no_abs = trace(base, Settings(order=4, replicates=1), baffle_diagnostics=map_cfg)
         self.assertEqual(r_no_abs["absorbers"], {})
 
+    def test_cardinal_spatial_map_boundaries_and_center_hits(self):
+        prof = AxisymmetricProfile.cylinder(10.0, 2.0, 4.0)
+        cfg = BaffleDiagnostics(spatial_maps=True)  # defaults: 8 radial, 8 axial, 12 azimuth
+        s_opt = Settings(order=1, replicates=1, launch="chief")
+
+        # Coordinator minimal reproduction: 0 deg vs 180 deg rotation about world Z.
+        results = []
+        for az, orig, direc, u_ax in (
+            (0.0, (-10.0, 3.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+            (180.0, (10.0, -3.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)),
+        ):
+            baf = ProfileBaffle("B", (0.0, 0.0, 0.0), prof, az=az)
+            r = trace(Scene(Laser("L", Frame(orig, direc, u_ax)), (Absorber("B", baf),)), s_opt, baffle_diagnostics=cfg)
+            _assert_absorber_conservation(self, r)
+            reg = r["absorbers"]["B"]["regions"]["front_face"]
+            sm = reg["spatial_map"]
+            occ = np.argwhere(np.asarray(sm["branches"]) > 0).tolist()
+            self.assertEqual(occ, [[1, 0]])
+            self.assertEqual(reg["examples"][0]["local_coords"]["rho_mm"], 3.0)
+            results.append(sm["irradiance_w_m2"][1][0])
+        self.assertAlmostEqual(results[0], 545674.090600784, places=6)
+        self.assertEqual(results[0], results[1])
+
+        # Radial boundaries (r = 3..9 mm, exact bin edges) and azimuth boundaries (0, 90, 180, 270 deg)
+        # across cardinal orientations and rolls.
+        poses = (
+            (0.0, 0.0, 0.0),
+            (90.0, 0.0, 0.0),
+            (180.0, 0.0, 0.0),
+            (270.0, 0.0, 0.0),
+            (0.0, 90.0, 0.0),
+            (0.0, -90.0, 0.0),
+            (0.0, 0.0, 90.0),
+            (180.0, 0.0, 180.0),
+            (90.0, 0.0, 270.0),
+            (0.0, 90.0, 90.0),
+        )
+        for az, el, roll in poses:
+            ax = bench._cardinal_axes(az, el, roll)
+            baf = ProfileBaffle("B", (0.0, 0.0, 0.0), prof, az=az, el=el, roll=roll)
+            n_w = ax[:, 2]
+            u_w = ax[:, 0]
+            v_w = ax[:, 1]
+            for r_bin, rho in ((1, 3.0), (2, 4.0), (3, 5.0), (4, 6.0), (5, 7.0), (6, 8.0), (7, 9.0)):
+                for phi_bin, (cu, cv) in ((0, (1.0, 0.0)), (3, (0.0, 1.0)), (6, (-1.0, 0.0)), (9, (0.0, -1.0))):
+                    orig = (rho * (cu * u_w + cv * v_w) - 10.0 * n_w).tolist()
+                    with self.subTest(pose=(az, el, roll), rho=rho, phi_bin=phi_bin):
+                        r = trace(
+                            Scene(Laser("L", Frame(orig, n_w.tolist(), u_w.tolist())), (Absorber("B", baf),)),
+                            s_opt,
+                            baffle_diagnostics=cfg,
+                        )
+                        reg = r["absorbers"]["B"]["regions"]["front_face"]
+                        occ = np.argwhere(np.asarray(reg["spatial_map"]["branches"]) > 0).tolist()
+                        self.assertEqual(occ, [[r_bin, phi_bin]])
+                        self.assertEqual(reg["examples"][0]["local_coords"]["rho_mm"], rho)
+
+        # Exact centre hits on solid circular Plate under cardinal rotations and rolls.
+        for az, el, roll in poses:
+            ax = bench._cardinal_axes(az, el, roll)
+            n_w = ax[:, 2]
+            u_w = ax[:, 0]
+            center = (12.0, -8.0, 5.0)
+            solid = bench.Plate("S", center, az=az, el=el, roll=roll, outline="ellipse", outer=(10.0, 10.0), opening="solid", thickness=4.0)
+            orig = (np.asarray(center) - 10.0 * n_w).tolist()
+            with self.subTest(solid_center_pose=(az, el, roll)):
+                r = trace(
+                    Scene(Laser("L", Frame(orig, n_w.tolist(), u_w.tolist())), (Absorber("B", solid),)),
+                    s_opt,
+                    baffle_diagnostics=cfg,
+                )
+                _assert_absorber_conservation(self, r)
+                reg = r["absorbers"]["B"]["regions"]["front_face"]
+                self.assertEqual(reg["examples"][0]["local_coords"]["rho_mm"], 0.0)
+                self.assertIsNone(reg["examples"][0]["local_coords"]["phi_rad"])
+                occ = np.argwhere(np.asarray(reg["spatial_map"]["branches"]) > 0).tolist()
+                self.assertEqual(occ, [[0, 0]])
+
 
 if __name__ == "__main__":
     unittest.main()
