@@ -43,7 +43,13 @@ VIOLATIONS = {
     "reserve_exceeded_alignment_unresolved": "Reserve violated · alignment unresolved",
     "envelope_violation": "Protected envelope violated",
 }
-COLORS = {"Clear": "#00796e", "Violated": "#bb3b26", "Unresolved": "#a46100"}
+TUBE_FAILED = "Tube reserve failed"
+COLORS = {
+    "Clear": "#00796e",
+    "Violated": "#bb3b26",
+    "Unresolved": "#a46100",
+    TUBE_FAILED: "#963459",
+}
 BLUE = "#155fd0"
 VIOLET = "#7655b9"
 INK = "#162f48"
@@ -54,9 +60,18 @@ CENTER = Qt.AlignmentFlag.AlignCenter
 def feasibility(row):
     """Legacy main supplies only a lower bound. A negative one cannot establish contact."""
     status = row.get("clearance_status")
-    if status in VIOLATIONS:
+    nominal = row.get("nominal_clearance_status")
+    source = row.get("tube_reserve_status")
+    if status in VIOLATIONS or nominal in VIOLATIONS:
         return "Violated"
-    if row["clear"] and status in (None, "clear"):
+    if status == "tube_reserve_failed" or source == "failed_reserve":
+        return TUBE_FAILED
+    if (
+        row["clear"]
+        and status in (None, "clear")
+        and nominal in (None, "clear")
+        and source in (None, "clear", "no_vanes")
+    ):
         return "Clear"
     return "Unresolved"
 
@@ -169,6 +184,8 @@ def marker(p, point, shape, state):
     if state == "Violated":
         for dy in (-4, 4):
             p.drawLine(QPointF(x - 4, y - dy), QPointF(x + 4, y + dy))
+    elif state == TUBE_FAILED:
+        p.drawLine(QPointF(x - 5, y + 5), QPointF(x + 5, y - 5))
     elif shape == "solid":
         p.setPen(QPen(QColor("white") if state == "Clear" else color, 1.5))
         p.drawLine(QPointF(x - 3, y), QPointF(x + 3, y))
@@ -326,7 +343,7 @@ class TradePlot(QWidget):
         p.drawText(
             QRectF(box.left(), self.height() - 25, box.width(), 20),
             CENTER,
-            "Beam clearance lower bound (mm)",
+            "Nominal beam clearance lower bound (mm)",
         )
         p.setPen(QPen(QColor("#50677d"), 1.5, Qt.PenStyle.DashLine))
         p.drawLine(QPointF(x(0), box.top()), QPointF(x(0), box.bottom() + 34 * has_zero))
@@ -465,7 +482,7 @@ class Explorer(QWidget):
         self.descending = False
         header.sectionClicked.connect(self.sort_table)
         table.setWordWrap(False)
-        for column in (1, 2, 3, 4):
+        for column in (1, 2, 3, 4, 6):
             table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
@@ -637,7 +654,7 @@ class Explorer(QWidget):
             text.setWordWrap(True)
         for name, widgets in (
             ("ESTIMATED RECEIVER POWER", (self.power, self.change, self.reference)),
-            ("CLEARANCE LOWER BOUND", (self.margin, self.delta, self.diagnostic)),
+            ("NOMINAL CLEARANCE LOWER BOUND", (self.margin, self.delta, self.diagnostic)),
         ):
             col.addSpacing(5)
             divider = QFrame()
@@ -683,8 +700,7 @@ class Explorer(QWidget):
                 icons[key] = QIcon(symbol(*key))
             self.table.item(i, 0).setIcon(icons[key])
             status = self.table.item(i, 6)
-            if "clearance_status" not in row and not row["clear"]:
-                status.setText("Unresolved")
+            if "clearance_status" not in row and key[1] == "Unresolved":
                 status.setToolTip("The lower bound cannot establish a violation.")
             status.setForeground(QColor(COLORS[key[1]]))
             for col in range(1, 6):
@@ -854,16 +870,19 @@ class Explorer(QWidget):
             if self.plot.current
             else ""
         )
-        status = row.get("clearance_status")
+        status = row.get("nominal_clearance_status", row.get("clearance_status"))
         if status is None:
             text = (
                 "Reserved clearance passes."
-                if row["clear"]
+                if state == "Clear"
                 else "A failed lower bound alone cannot prove a violation."
             )
             text += " Detailed diagnostics unavailable."
         else:
             text = VIOLATIONS.get(status, state)
+            if "nominal_clearance_status" in row:
+                nominal = VIOLATIONS.get(status, "Clear" if status == "clear" else "Unresolved")
+                text = "Nominal bench · " + nominal
             for key, title in (
                 ("reserved_status", "Reserve"),
                 ("alignment_status", "Alignment"),
@@ -877,12 +896,16 @@ class Explorer(QWidget):
             if not row.get("clearance_converged", True):
                 text += "\nRefinement incomplete"
         self.diagnostic.setText(text)
-        if not mw:
-            note = "Zero sampled hits cannot prove extinction. Validate with more samples and independent runs."
+        if state == TUBE_FAILED or row.get("tube_reserve_status") == "failed_reserve":
+            note = "The original tube failed its reserve check. Requalify edits in the tube solver."
+        elif row.get("tube_reserve_status") == "inconclusive":
+            note = "The original tube reserve check was inconclusive. Recheck in the tube solver."
         elif state != "Clear":
             note = "Resolve clearance before applying. More light samples cannot verify beam clearance."
         else:
             note = "Verify finalists at higher sampling. Power differences have no uncertainty estimate."
+        if not mw:
+            note = "Zero sampled hits cannot prove extinction. " + note
         self.advice.setText(note)
         if self.preview.isChecked():
             self.show_preview(True)
