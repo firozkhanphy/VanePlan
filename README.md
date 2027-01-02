@@ -1,6 +1,10 @@
 # VanePlan
 
-**Design tilted baffles on a 3D optical bench.** Place outgoing and return beams, choose a plate geometry and estimate how much diffuse light from a known scatter source reaches a receiver. Compare alternatives while protecting the laser paths.
+**Design baffles for precision optical benches.** In the development source, trace a Gaussian laser through a finite mirror, inspect detector maps and compare absorbing plates or shaped bores while protecting the science beam.
+
+[Current handoff](STATUS.md#current-handoff) · [Next design objective](ROADMAP.md#near-term-plan) · [Optical workbench guide](docs/desktop-trace.md)
+
+The downloadable v0.3.0 release covers the earlier tube and bench workflows, including prescribed diffuse sources. The laser-driven workbench requires the development source.
 
 Created by **Firoz Khan** with development assistance from OpenAI Codex. Version 0.3.0 · MIT
 

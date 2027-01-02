@@ -206,6 +206,33 @@ For a new study, declare the observable, acceptable absolute and relative errors
 4. For a precision claim require the uncertainty interval half-width and estimated refinement change each within their preallocated budgets. Validate the rule on known cases over repeated independent experiments. If budget, coverage or convergence fails, flag unresolved. Compare finalists on fresh seeds excluded from ranking. When claiming a winner among many alternatives account for selection or simultaneous comparisons. Otherwise report indistinguishable candidates.
 5. Budget separately for geometry, floating-point error, sampling, solver truncation, material calibration, alignment and model inadequacy. Record correlations and shared perturbations. Use conservative accumulation for bounded errors unless a tighter combination is justified. Never combine unknown systematic errors in quadrature by default.
 
+## Integration checks
+
+Observed on development source, 2 January 2027. These checks supplement the historical release results above.
+
+- **Tube import and saving, `48d2f4b`.** Run `python -m unittest -v test_m0_reliability`. With `bench.from_tube({"design": {}, "layout": [[160, 6.8]]})`, the nominal bench margin is +0.0569160 mm. At the limiting tube endpoint z = 160.7 mm, use `w = 2.2 hypot(1, (z−80) 0.001064 / (π 2.2²))` in mm. Subtract `0.05 + 0.10 + 0.25 + z tan(0.0006) + w sqrt(−ln(1e−7)/2) + 0.15` from the bore radius in mm. The original reserve margin is −0.0919813 mm. Expect `tube_reserve_failed` despite nominal clearance. A 7 mm radius gives +0.1080187 mm and clears. Both were reproduced after save and reload. A forced `os.replace` failure preserved the old scene and left no temporary file in the test directory.
+- **Baffle regions, `48d2f4b`.** Run `python -m unittest -v test_baffle_illumination`. Additional check with spatial maps enabled and a cylinder of outer radius 10, bore radius 2 and thickness 4 mm at the origin. Launch along local +Z from z = −10 mm at (u,v) = (3,0), (0,3), (−3,0), (0,−3) mm. Use exact signed axis permutations for the launch. At each combination of azimuth and roll in {0°,90°,180°,270°} and elevation in {0°,90°,−90°}, the default front face map placed the hits in radial bin 1 and azimuth bins 0, 3, 6, 9 respectively. All 192 checks agreed.
+- **Direct Lambertian estimate, `09fdaf9`.** Run `python -m unittest -v test_detector_nee`. For `optical_trace.example.experiment(stop=False)` and `stop=True` use `estimate_direct_scatter` with `Settings(order=15, replicates=8, seed=17)` and default estimator settings. Whole D2 powers were 9.80752 ± 0.00013 and 1.59563 ± 0.00569 µW (one replicate-based standard error), consistent with the [independent extended-beam integrals](#independent-d2-references). These results use the zero-thickness stop. A 4 mm thick `AxisymmetricProfile.cylinder(20, 2, 4)` at the same pose instead gave 1.42433 ± 0.00344 µW. That final value is a simulation result, outside the thin-stop reference. All three returned `counts_as_physical_ledger=False`.
+
+**Spatial control with existing radiometry.** On `09fdaf9`, repeat the direct estimate above with `Settings(order=12, replicates=8, launch="chief", seed=17)`. Change only `D2.radius_mm` in each pair of folded scenes. In this geometry the smaller disk intercepts the same direct paths as a concentric selection on the larger disk. There are no intervening elements downstream whose contributions change when D2 shrinks. This control does not implement an arbitrary mask.
+
+| D2 radius (mm) | No stop (µW) | Thin stop (µW) |
+| --- | ---: | ---: |
+| 3 | 0.8983830 ± 0.0000001 | 0.8983830 ± 0.0000001 |
+| 5 | 2.4875627 ± 0.0000007 | 1.59495 ± 0.00010 |
+| 10 | 9.803926 ± 0.000005 | 1.59462 ± 0.00040 |
+
+Values show the mean and one standard error across scrambles. The two 3 mm estimates coincide because every point in that disk is visible through the opening from the axial hit. A distributed footprint can give a different result.
+
+## Spatial overlap acceptance
+
+**Proposed tests for the next implementation.** Apply the [objective definition](ARCHITECTURE.md#spatial-overlap-power) and V4. These are expected values, separate from the runs above.
+
+1. **Analytic mask.** For uniform scattered irradiance of 1 W/m² on a 10 mm radius disk, a concentric 5 mm radius region collects 25π µW of 100π µW total. For a discrete hit set, test an offset region with hits inside, on and outside its rim, including two hits in one display pixel. Changing the bin count, camera or path display limit must preserve the result within reduction roundoff.
+2. **Point launch with a real stop.** Use the [chief-ray D2 geometry](#independent-d2-references). For a centered region of radius r ≤ 10 mm expect `500 r²/(5000+r²)` µW without the stop. With the zero-thickness stop replace r by min(r, 4 mm). At r = 3 mm both give 0.898383 µW even though the full detector drops from 9.803922 to 1.594896 µW. At r = 5 mm require a reduction. The extended beam needs a separate reference.
+3. **Ranking.** Give candidate A 10 µW total scatter with 1 µW inside, and B 4 µW total with 3 µW inside. With both feasible and exact weights choose A. Reject A if it blocks the required science path. Keep unscattered watts out of the score. For every replicate require inside + outside = total scatter within reduction roundoff. Flag a truncated footprint or changed reference.
+4. **Comparison.** Trace absent, intercepting and moved-clear designs with identical settings. Retain per-replicate powers, hit support, paired differences and reference throughput through save and replay. Zero sampled contributions alone cannot establish a winner. Test direct estimates only on matched paths. Include a post-scatter reflection fixture that prevents treating direct-only power as total scatter.
+
 ## V5 · Future physics and CAD gates
 
 These are proposed acceptance problems. The v0.3.0 bench cannot execute them.
@@ -219,6 +246,8 @@ These are proposed acceptance problems. The v0.3.0 bench cannot execute them.
 | Noise | Reproduce the moving-return fixture below, test two correlated movers, compare nonlinear time-domain and small-signal predictions, and state calibration, spectrum convention and valid frequency range before quoting displacement or strain. |
 
 ### First coherent benchmark
+
+The [standalone calculation](docs/coherent-return.md) accepts supplied overlaps. End-to-end field and noise tests are deferred to M4 and do not gate spatial power comparisons.
 
 Use one normalized readout mode with 1 W local oscillator, a matched parasitic return of amplitude ratio ε = 1e−6, λ₀ = 1064 nm in vacuum, static phase φ₀ and normal-incidence reflector displacement x increasing the round trip. With forward phase positive, the synthetic direct-detection test is
 

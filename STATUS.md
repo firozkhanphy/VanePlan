@@ -1,6 +1,31 @@
 # Project status
 
-## Current handoff
+## **Current handoff**
+
+**2 January 2027** · [Verified main 09fdaf9](https://github.com/firozkhanphy/VanePlan/tree/09fdaf90b96311a5a097cdca140e848dea5c8475) · [Live PRs](https://github.com/firozkhanphy/VanePlan/pulls) · [Released v0.3.0](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0)
+
+**Decision.** Optimize baffles for [scattered power inside a defined spatial footprint](ARCHITECTURE.md#spatial-overlap-power) while protecting science throughput and clearance. The current optical trace reports detector powers and maps. A configurable footprint comparison is the next scientific deliverable. No phase or noise calculation is required for it.
+
+### What runs on this main revision
+
+- [#11](https://github.com/firozkhanphy/VanePlan/pull/11), [#12](https://github.com/firozkhanphy/VanePlan/pull/12) and [#15](https://github.com/firozkhanphy/VanePlan/pull/15) connect the laser, finite mirrors, absorbing plates and axisymmetric profiles to circular detectors in the [desktop workbench](docs/desktop-trace.md). Try the [folded mirror comparison](docs/desktop-trace.md#folded-mirror-verification). It measures the entire D2 detector. The older prescribed-source explorer solves a different problem.
+- [#14](https://github.com/firozkhanphy/VanePlan/pull/14) adds optional [baffle illumination by region](docs/baffle-illumination.md) to the headless trace. A baffle absorbs every incident ray. Surface loading and reduction at a detector are different quantities. The transport model permits one scatter generation. Real baffle scatter, arbitrary CAD solids and STEP import remain open.
+- [#16](https://github.com/firozkhanphy/VanePlan/pull/16) adds an optional headless [detector-directed estimator](docs/detector-nee.md) for direct Lambertian scatter. It excludes specular legs after scatter. The forward trace remains the physical power ledger.
+- [#18](https://github.com/firozkhanphy/VanePlan/pull/18) preserves original tube reserve diagnostics, strengthens numeric inputs and makes bench file and CSV writes atomic through the covered APIs. Legacy desktop direct writes still need separate coverage. The explorer can show “Unresolved” for a known source reserve failure. Edited geometry needs fresh tube qualification.
+- [#17](https://github.com/firozkhanphy/VanePlan/pull/17) supplies an isolated [analytical return example](docs/coherent-return.md). It takes coupling as input. Leave it separate until interferometer modelling is commissioned.
+
+### Integration and next owner
+
+| Owner at this checkpoint | Scope and next action |
+| --- | --- |
+| Codex | [#13](https://github.com/firozkhanphy/VanePlan/pull/13), draft at `8e741df` on `feature/technical-drawing`, includes `48d2f4b`. Codex owns the branch. Maintainer review covers Windows navigation, picking and the distinction between hiding a drawing and excluding a stop from transport. |
+| Antigravity | [#16](https://github.com/firozkhanphy/VanePlan/pull/16), merged at `09fdaf9` from `83d55ba`. Integration complete. No second estimator task assigned. |
+| Coordinator | Reconcile #13 here after its review. Assign one writer for the [headless footprint comparison](ROADMAP.md#near-term-plan) after checking the estimator interface. No parallel implementation or new coherent work is assigned. |
+
+**Checks at this checkpoint.** On Linux with Qt offscreen, `python -m unittest -v` passed all 157 tests on `48d2f4b`. The four files added or changed by #16 match the tested head. Its five targeted tests passed separately. See [main CI](https://github.com/firozkhanphy/VanePlan/actions/runs/53302363432) and [targeted checks](VALIDATION.md#integration-checks). In a separate combination of #13 at `8e741df` with `09fdaf9`, all 25 tests in `test_detector_nee test_technical_view test_baffle_editor` passed offscreen. Interactive Windows input remains unverified. Use the [collaboration rules](AGENTS.md#coordinate-through-github) and live PRs to resume.
+
+<details>
+<summary>Desktop branch notes from earlier checkpoints. The current handoff supersedes assignments and review states below.</summary>
 
 **2 January 2027 · Profile baffle editor ready for review.** [Main at f66dfce](https://github.com/firozkhanphy/VanePlan/tree/f66dfcec327940ec9d3e2d79d1f9acd43d5de903) includes the [profile absorber adapter](https://github.com/firozkhanphy/VanePlan/pull/11) and [desktop optical trace](https://github.com/firozkhanphy/VanePlan/pull/12). Codex owns `feature/interactive-profile-baffles` with [implementation c1a8f83](https://github.com/firozkhanphy/VanePlan/commit/c1a8f83e6cb184712c7162bfea4f4efd4f82c1d9). The [published v0.3.0 release](https://github.com/firozkhanphy/VanePlan/releases/tag/v0.3.0) predates these changes.
 
@@ -11,6 +36,8 @@
 **Checks.** On Linux offscreen with Python 3.12.14, NumPy 2.3.5, SciPy 1.17.0 and PySide6 6.12.1, `python -m unittest -v` passed all 134 tests. Source and installed desktop smoke passed. [Windows CI](https://github.com/firozkhanphy/VanePlan/actions/runs/53272605844) passed all 134 and the launcher smoke test at c1a8f83. An isolated checkout with Antigravity's [#14 at e873cdb](https://github.com/firozkhanphy/VanePlan/pull/14) passed 14 editor and illumination tests with Qt scaling 1.5. The desktop uses the existing trace outputs.
 
 **Next handoff.** The coordinator owns [#13 at d3a9ae2](https://github.com/firozkhanphy/VanePlan/pull/13). Its base predates #11. An isolated combination with current main and this editor passed 31 targeted tests. The experimental renderer still accepts Plates only. A profile import there leaves the project, results, selection, history and baseline intact. Update the drawing workspace to the integrated engine, adapt `technical_view/parts.py` and `viewport.py` for profile outlines, bore picking, labels and extents using actual station limits, then opt in with `TechnicalView.supports_profiles = True`. Keep drawing visibility independent of the Trace column and `StopTrial.job()`. Repeat the three-scene check and test Windows mouse input and scaling before promotion. The maintainer decides integration and release.
+
+</details>
 
 ## Earlier desktop handoff
 
@@ -51,6 +78,8 @@ The original need for independent, local beam-tube design remains. The bench gen
 
 ## Working boundaries
 
+The following limits and risk table refer to the legacy workflows and historical audit. For subsequent corrections and the laser-driven model see the [current handoff](#current-handoff).
+
 The source desktop adds a [baffle explorer](docs/baffle-explorer.md) for existing sweep results. It shares the sortable bench table, compares against the committed design at matching sampling and previews a separate geometry without scatter rays. The v0.3.0 solver reports a lower bound only. A failed bound remains unresolved unless the solver supplies a definite violation. The explorer accepts the extra diagnostic fields from [PR #3](https://github.com/firozkhanphy/VanePlan/pull/3), now merged on main.
 
 Desktop analysis and sweeps run in a single reusable child process per window. Edits supersede incompatible work, and users can cancel and retry. The CLI, numerical kernels, seed and CSV order are unchanged by this desktop work. See the [responsiveness checks](VALIDATION.md#background-desktop-calculations) for process costs and limitations.
@@ -58,7 +87,7 @@ Desktop analysis and sweeps run in a single reusable child process per window. E
 - **Beam and plate.** The envelope is a paraxial, free-space radius plus deterministic allowances. The solver sweeps bounding spheres along each finite leg, including endpoints. An ideal return advances the waist reference and walk, then becomes independent. The plate has a centred straight bore normal to its faces, or is solid. Box and ellipse describe half sizes. No bevel, skew bore, cone, aperture array, CAD model, 3D assembly tolerances, component interference check or housing fit.
 - **Power.** Sources have prescribed, already scattered hemispherical power. Receivers are independent one-sided probes. Geometry tests segment visibility. `blocked_mw` partitions the contribution removed from a particular receiver. It does not measure absorbed heat. Beam wings do not generate sources. Missing capabilities include optical trains, secondary scattering, materials, diffraction, polarization, coherent summation and motion-to-readout coupling.
 - **Search.** One enabled plate, one angular axis, common linear scale choices, one enabled receiver and one or more enabled beams and sources. Up to 500 attempted combinations and 1,048,576 combined source samples per sweep. The GUI offers orders 10, 12, 14 and 16. The API accepts 5–18. Results depend on the scene, feasible grid and sampling. The sweep denominator removes one plate. Bare analysis removes all.
-- **Interchange.** `vaneplan.bench/1` and the tube's version-1 JSON are distinct. Opening a fixed `design` + `layout` creates nominal plates and a beam along +X. Keep the original file. Wall, ports, tolerance verification and placement constraints stay in the tube solver. The GUI warns and clears the save destination. Headless results carry no migration report.
+- **Interchange.** `vaneplan.bench/1` and the tube's version-1 JSON are distinct. Opening a fixed `design` + `layout` creates nominal plates and a beam along +X. Keep the original file. Wall, ports, tolerance verification and placement constraints stay in the tube solver. The GUI warns and clears the save destination. The release lacks a migration report. Development source preserves the original tube verdict via `tube_import`.
 - **Distribution.** Flat setuptools modules, NumPy and SciPy, optional PySide6 Essentials and Matplotlib. The HTML, examples and reproduction scripts belong to the source workflow. The source launcher uses a writable folder with Python and initial package access. The separate portable preview bundles its own interpreter and dependencies. No self-contained installer, native Rust backend or CAD dependency has been adopted.
 
 ## Risks to carry into review

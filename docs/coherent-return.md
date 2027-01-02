@@ -1,6 +1,8 @@
 # Coherent scattered-return phase coupling (V5 reference)
 
-[`optical_trace/coherent.py`](../optical_trace/coherent.py) is a standalone headless Python reference for Milestone M1 and Validation Gate V5 ([`VALIDATION.md`](../VALIDATION.md#first-coherent-benchmark)). It models a monochromatic carrier interfering with one or more weak coherent scattered-return components whose phase shifts under surface displacement, without modifying the radiometric ray tracer.
+[`optical_trace/coherent.py`](../optical_trace/coherent.py) is a standalone headless Python reference retained for deferred Milestone M4 and Validation Gate V5 ([`VALIDATION.md`](../VALIDATION.md#first-coherent-benchmark)). It models a monochromatic carrier interfering with one or more weak coherent scattered-return components whose phase shifts under surface displacement, without modifying the radiometric ray tracer.
+
+Coupling is supplied by the caller. The [baffle design objective](../ARCHITECTURE.md#spatial-overlap-power) uses radiometric power and requires no evaluation of this model.
 
 ## Conventions and units
 
