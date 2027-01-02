@@ -278,6 +278,7 @@ class Editor(QDialog):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
+        self.setStyleSheet(STYLE)
         self.setWindowTitle("VanePlan   /   Optical bench")
         self.resize(1280, 800)
         self.scene = demo()
@@ -2139,9 +2140,17 @@ class TraceWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
-    win = TraceWindow()
-    win.show()
+    if "--classic" in sys.argv:
+        app.setStyleSheet(STYLE)
+        win = TraceWindow()
+        win.show()
+    else:
+        from technical_view.theme import font
+        from technical_view.workbench import Workbench
+
+        app.setFont(font())
+        win = Workbench()
+        win.showMaximized()
     if "--smoke-test" in sys.argv:
         app.processEvents()
         win.run()
@@ -2173,4 +2182,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # Workbench imports TraceWindow from this same module in script launches.
+    sys.modules.setdefault("bench_desktop", sys.modules[__name__])
     main()

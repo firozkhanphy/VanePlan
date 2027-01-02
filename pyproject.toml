@@ -25,11 +25,13 @@ vaneplan-trace = "optical_trace.__main__:main"
 [project.gui-scripts]
 vaneplan-desktop = "bench_desktop:main"
 
-[tool.setuptools.packages.find]
-include = ["optical_trace"]
-
 [project.urls]
 Repository = "https://github.com/firozkhanphy/VanePlan"
 
 [tool.setuptools]
+packages = ["optical_trace", "technical_view", "technical_view.design"]
+package-dir = {"technical_view.design" = "docs/design"}
 py-modules = ["vaneplan", "beamtube", "baffle_profile", "bench", "bench_desktop", "bench_explorer", "bench_jobs", "bench_worker", "bench_view"]
+
+[tool.setuptools.package-data]
+"technical_view.design" = ["theme-tokens.json"]

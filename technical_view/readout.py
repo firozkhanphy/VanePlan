@@ -143,7 +143,7 @@ class Overview(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.totals = table(["Detector", "Total", "Primary¹", "Scatter", "SE"])
+        self.totals = table(["Detector", "Total", "Primary¹", "Scatter", "Total SE"])
         self.paths = table(["Detected family", "Power", "Branches"])
         for i in (1, 2):
             self.paths.horizontalHeader().setSectionResizeMode(
@@ -246,6 +246,8 @@ class Overview(QWidget):
         self.refresh_map()
         fill(self.compare, [])
         if not report:
+            self.note.clear()
+            self.comparison.clear()
             return
         s = report["settings"]
         self.note.setText(

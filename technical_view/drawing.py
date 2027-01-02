@@ -214,6 +214,73 @@ class Draft:
         shade = tone + 46 * lit - 12 * (axial / half) ** 2
         self.ink(area, valid, dz + self.camera.depth(c), shade)
 
+    def profile(self, origin, axes, profile):
+        """Draw a rebated bore through the near face, in the existing depth tiles.
+
+        For one screen sample the local transverse position and the bore radius
+        both vary linearly from station to station. A sample inside both open
+        disks sees through the entire convex frustum. The first disk it leaves
+        gives the visible wall. These are display samples only.
+        """
+        n = axes[:, 2]
+        r = profile.outer_radius
+        mid = (profile.z_min + profile.z_max) * 0.5
+        self.wall(origin + mid * n, axes, (r, r), "ellipse", profile.thickness / 2, 94)
+        a, b, normal = axes.T @ self.camera.basis
+        facing = normal[2]
+        stations = profile.stations
+        if facing >= 0:
+            stations = stations[::-1]
+        first, mouth = stations[0]
+        face = origin + first * n
+        self.plane(face, axes, (r, r), tone=60, opening="ellipse", hole=(mouth, mouth))
+        if abs(facing) < 1e-10:
+            return
+        tile = self.tile(face, mouth * np.hypot(a[:2], b[:2]))
+        if tile is None:
+            return
+        area, x, y = tile
+        depth = -(normal[0] * x + normal[1] * y) / facing
+        u = a[0] * x + a[1] * y + a[2] * depth
+        v = b[0] * x + b[1] * y + b[2] * depth
+        depth += self.camera.depth(face)
+        margin = mouth**2 - u**2 - v**2
+        inside = margin >= 0
+        for (z0, r0), (z1, r1) in zip(stations, stations[1:]):
+            if not inside.any():
+                break
+            step = (z1 - z0) / facing
+            du, dv, dr = step * a[2], step * b[2], r1 - r0
+            after = (u + du) ** 2 + (v + dv) ** 2 - r1**2
+            wall = inside & (after >= 0)
+            if wall.any():
+                # Positive root in t/(1-t), with t measured from the nearer
+                # station. Pick the form that avoids subtracting like signs.
+                left, right = margin[wall], after[wall]
+                k = right - left - (du * du + dv * dv - dr * dr)
+                root = np.hypot(k, 2 * np.sqrt(left * right))
+                num = np.where(k >= 0, 2 * left, root - k)
+                den = num + np.where(k >= 0, root + k, 2 * right)
+                t = np.divide(num, den, out=np.zeros_like(num), where=den > 0)
+                radial = r0 + t * dr
+                light = (
+                    (u[wall] + t * du) * (a @ self.light) + (v[wall] + t * dv) * (b @ self.light)
+                ) / radial
+                slope = dr / (z1 - z0)
+                shade = 118 + 48 * (slope * (normal @ self.light) - light) / np.hypot(1, slope)
+                # Each bore segment gets a separate crease ID. Reuse the
+                # mouth tile for all segments, including very short lands.
+                colors = np.empty_like(depth)
+                colors[wall] = shade
+                surface = depth.copy()
+                surface[wall] += t * step
+                self.ink(area, wall, surface, colors)
+            inside[wall] = False
+            u += du
+            v += dv
+            depth += step
+            margin = -after
+
     def solid(
         self,
         c,
@@ -251,13 +318,15 @@ class Draft:
         s = self.surface
         line = np.zeros_like(s, bool)
         silhouette = np.zeros_like(line)
-        for axis in (0, 1):
-            for shift in (-1, 1):
-                other = np.roll(s, shift, axis)
-                edge = (s != other) & (s != 0)
-                edge &= (other == 0) | (self.z > np.roll(self.z, shift, axis))
-                line |= edge
-                silhouette |= edge & (self.owner != np.roll(self.owner, shift, axis))
+        # Inspect only transitions between adjacent pixels. Avoid copying
+        # three complete buffers per direction (and wrapping opposite edges).
+        for a, b in ((np.s_[:-1, :], np.s_[1:, :]), (np.s_[:, :-1], np.s_[:, 1:])):
+            where = np.nonzero(s[a] != s[b])
+            za, zb = self.z[a][where], self.z[b][where]
+            boundary = self.owner[a][where] != self.owner[b][where]
+            for side, near in ((a, za > zb), (b, zb > za)):
+                line[side][where] |= near
+                silhouette[side][where] |= near & boundary
         if self.sampling >= 1.65:
             from scipy.ndimage import maximum_filter
 

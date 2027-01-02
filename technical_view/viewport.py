@@ -3,15 +3,16 @@
 import math
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from bench import frame
+from baffle_profile import ProfileBaffle
 from optical_trace import Absorber, Laser, scene_from_snapshot
 
 from .drawing import Camera, Draft
-from .parts import description, foot, illustrate, mount, pose, radius
+from .parts import axial_limits, body_pose, description, foot, illustrate, mount, pose, radius
 from .theme import UI, VIEW, font
 
 
@@ -53,6 +54,7 @@ def arrow(p, a, b, where, size):
 
 
 class TechnicalView(QWidget):
+    supports_profiles = True
     picked = Signal(str)
     cameraChanged = Signal()
 
@@ -82,10 +84,12 @@ class TechnicalView(QWidget):
         self.excluded = frozenset()
         self.objects = []
         self.pan = np.zeros(2)
+        self.framed = None
         self.zoom = 1.0
         self.az, self.el = -65.0, 24.0
         self._drag = None
         self._draft = None
+        self._legs = None
         self._key = None
         self._labels = {}
         self._avoid = []
@@ -94,16 +98,17 @@ class TechnicalView(QWidget):
 
     def set_scene(self, scene, *, fit=True, draft=()):
         objects = [scene.laser, *scene.surfaces] if scene else list(draft)
-        if any(isinstance(o, Absorber) and not hasattr(o.plate, "outer") for o in objects):
-            raise ValueError("This view currently supports Plate absorbers only.")
         self.scene = scene
         self.objects = objects
         self.hidden.intersection_update(o.id for o in self.objects)
         self.result = self.path = None
+        self._legs = None
         if self.selection not in {o.id for o in self.objects}:
             self.selection = None
+        if self.framed is not None and self.framed not in {o.id for o in self.objects}:
+            self.fit()
         if self.objects:
-            self.floor = min(pose(o)[0][2] - 2.25 * radius(o) for o in self.objects)
+            self.floor = min(foot(o, 0)[0][2] - 1.25 * radius(o) for o in self.objects)
         if fit:
             self.fit()
         self.invalidate()
@@ -114,6 +119,7 @@ class TechnicalView(QWidget):
         ):
             raise ValueError("Trace belongs to a different bench.")
         self.result = result
+        self._legs = None
         self.suppress_paths = False
         self.path = None
         self.invalidate()
@@ -142,7 +148,7 @@ class TechnicalView(QWidget):
         self.fit(az, el)
 
     def isometric(self):
-        self.fit(-150, 25)
+        self.fit(106, 23)
 
     def set_layer(self, key, visible):
         if key not in self.layers:
@@ -152,6 +158,8 @@ class TechnicalView(QWidget):
 
     def set_visible(self, key, visible):
         (self.hidden.discard if visible else self.hidden.add)(key)
+        if self.framed == key and not visible:
+            self.fit()
         self.update()
 
     def invalidate(self):
@@ -161,17 +169,28 @@ class TechnicalView(QWidget):
     def fit(self, az=None, el=None):
         if az is not None:
             self.az, self.el = az, el
+        self.framed = None
         self.zoom = 1.0
         self.pan[:] = 0
         self.update()
         self.cameraChanged.emit()
+
+    def frame_selection(self):
+        if self.selection in self.hidden or self.selection in self.excluded:
+            return
+        self.framed = self.selection
+        self.zoom = 1.0
+        self.pan[:] = 0
+        self._navigate()
 
     def camera(self):
         basis = frame(self.az, self.el)
         basis[:, 1] *= -1
         bounds = []
         for obj in self.objects:
-            c, axes = pose(obj)
+            if self.framed and obj.id != self.framed:
+                continue
+            c, axes = body_pose(obj)
             r = radius(obj)
             bounds.extend(
                 [c - r * basis[:, 0], c + r * basis[:, 0], c - r * basis[:, 1], c + r * basis[:, 1]]
@@ -179,15 +198,27 @@ class TechnicalView(QWidget):
             if isinstance(obj, Laser):
                 bounds.append(c - 4.9 * r * axes[:, 2])
             if isinstance(obj, Absorber):
-                for sign in (-1, 1):
-                    end = c + sign * obj.plate.thickness / 2 * axes[:, 2]
+                origin = pose(obj)[0]
+                profile = isinstance(obj.plate, ProfileBaffle)
+                dims = (r, r) if profile else obj.plate.outer
+                if self.layers["normals"]:
+                    bounds.append(origin)
+                for z in axial_limits(obj):
+                    end = origin + z * axes[:, 2]
                     for i in (0, 1):
-                        extent = np.abs(axes[:, :2].T @ basis[:, i]) * obj.plate.outer
+                        extent = np.abs(axes[:, :2].T @ basis[:, i]) * dims
                         width = (
-                            extent.sum() if obj.plate.outline == "box" else np.linalg.norm(extent)
+                            extent.sum()
+                            if not profile and obj.plate.outline == "box"
+                            else np.linalg.norm(extent)
                         )
                         bounds.extend([end - width * basis[:, i], end + width * basis[:, i]])
-            bounds.append(foot(obj, self.floor)[1])
+            if self.layers["mounts"] and not self.framed:
+                _, base, width = foot(obj, self.floor)
+                for v in basis[:, :2].T:
+                    bounds.extend([base - width * v, base + width * v])
+        if self.measure and not self.framed:
+            bounds.extend(pose(o)[0] for o in self.measure)
         center = np.mean(bounds, axis=0)
         points = (np.array(bounds) - center) @ basis[:, :2]
         low, high = points.min(axis=0), points.max(axis=0)
@@ -207,7 +238,10 @@ class TechnicalView(QWidget):
             self.el,
             self.zoom,
             *self.pan,
+            self.framed,
             self.layers["mounts"],
+            self.layers["normals"],
+            tuple(obj.id for obj in self.measure) if self.measure else (),
             self.selection,
             frozenset(self.hidden),
             sampling,
@@ -225,7 +259,7 @@ class TechnicalView(QWidget):
             if self.layers["mounts"] and not fast:
                 mount(d, obj, self.floor, True)
             sensor = self.result["detectors"].get(obj.id) if self.result else None
-            illustrate(d, obj, self.layers["mounts"], sensor)
+            illustrate(d, obj, self.layers["mounts"], sensor, fine=not fast)
         self._image = d.finish(selected)
         self._draft = d
         self._key = key
@@ -244,15 +278,27 @@ class TechnicalView(QWidget):
         center = np.round(center / spacing) * spacing
         center[2] = self.floor
         span = int(math.hypot(self.width(), self.height()) / (spacing * cam.scale * abs(n[2]))) + 2
+        # Project the four screen corners onto the floor to bound the useful
+        # grid. A single batch per pen avoids hundreds of Qt state changes.
+        corners = np.array(
+            [[0, 0], [self.width(), 0], [0, self.height()], [self.width(), self.height()]]
+        )
+        world = cam.origin + ((corners - cam.offset) / cam.scale) @ cam.basis[:, :2].T
+        world += ((self.floor - world[:, 2]) / n[2])[:, None] * n
+        lo = np.floor(world.min(axis=0)[:2] / spacing)
+        hi = np.ceil(world.max(axis=0)[:2] / spacing)
+        lines = [[], []]
         for axis in (0, 1):
-            for i in range(-span, span + 1):
-                c = center.copy()
-                c[axis] += spacing * i
-                v = np.eye(3)[1 - axis] * span * spacing
-                p.setPen(
-                    QPen(QColor(VIEW["grid"]), 0.85 if round(c[axis] / spacing) % 5 == 0 else 0.46)
-                )
-                p.drawLine(QPointF(*cam.project(c - v)), QPointF(*cam.project(c + v)))
+            ticks = np.arange(lo[axis], hi[axis] + 1)
+            ends = np.empty((len(ticks), 2, 3))
+            ends[:, :, axis] = ticks[:, None] * spacing
+            ends[:, :, 1 - axis] = np.array([lo[1 - axis], hi[1 - axis]]) * spacing
+            ends[:, :, 2] = self.floor
+            for tick, (a, b) in zip(ticks, cam.project(ends)):
+                lines[int(tick) % 5 == 0].append(QLineF(*a, *b))
+        for group, width in zip(lines, (0.46, 0.85)):
+            p.setPen(QPen(QColor(VIEW["grid"]), width))
+            p.drawLines(group)
         # Faint mounting-hole pattern on the nonphysical construction plane.
         if self.layers["mounts"] and not self._settle.isActive():
             feet = np.array(
@@ -285,29 +331,21 @@ class TechnicalView(QWidget):
         # Always draw the actual incoming path to each displayed scatter point.
         # Overlapping shared segments from split rays are drawn once.
         focused = self.path is not None
-        records = (
-            [self.path] if focused else [r for f in self.result["families"] for r in f["examples"]]
-        )
-        lines = {}
-        for record in records:
-            for xyz, scattered in segments(record):
-                lines[(scattered, xyz.tobytes())] = (scattered, xyz)
-        # Depth-test screen samples against the same target as the instrument.
-        for scattered, xyz in lines.values():
-            a, b = cam.project(xyz)
-            if focused or not scattered:
-                self._avoid.append(np.linspace(a, b, 24))
-            length = np.linalg.norm(b - a)
-            if length < 0.5:
+        if self._legs is None or self._legs[0] is not self.path:
+            records = (
+                [self.path]
+                if focused
+                else (r for f in self.result["families"] for r in f["examples"])
+            )
+            groups = ({}, {})
+            for record in records:
+                for xyz, scattered in segments(record):
+                    groups[scattered][xyz.tobytes()] = xyz
+            self._legs = self.path, tuple(np.asarray(list(g.values())) for g in groups)
+        fast = self._settle.isActive()
+        for scattered, legs in enumerate(self._legs[1]):
+            if not len(legs):
                 continue
-            count = min(8192, int(length * 1.6) + 2)
-            t = np.linspace(0, 1, count)
-            xy = a + (b - a) * t[:, None]
-            x, y = np.floor(xy * d.sampling).astype(int).T
-            valid = (x >= 0) & (x < d.z.shape[1]) & (y >= 0) & (y < d.z.shape[0])
-            depth = cam.depth(xyz)
-            z = depth[0] + t * (depth[1] - depth[0])
-            valid[valid] = z[valid] >= d.z[y[valid], x[valid]] - 0.65 / cam.scale
             ink = QColor(VIEW["scatteredPath" if scattered else "unscatteredPath"])
             ink.setAlpha(244 if focused else (148 if scattered else 108))
             stroke = (
@@ -317,11 +355,42 @@ class TechnicalView(QWidget):
             )
             width = VIEW[stroke + "StrokeLogicalPx"]
             p.setPen(QPen(ink, width if scattered or focused else 1.65))
-            for start, stop in np.flatnonzero(np.diff(np.r_[False, valid, False])).reshape(-1, 2):
-                v, w = xy[start], xy[stop - 1]
-                p.drawLine(QPointF(*v), QPointF(*w))
-                if stop - start > 68:
-                    arrow(p, v, w, 0.62, (9 if scattered else 11) if focused else 6)
+            positions = cam.project(legs)
+            depths = cam.depth(legs)
+            if not fast and self.layers["labels"] and (focused or not scattered):
+                self._avoid.append(np.linspace(positions[:, 0], positions[:, 1], 24).reshape(-1, 2))
+            for i in range(0, len(legs), 24):
+                self._visible_legs(
+                    p, d, positions[i : i + 24], depths[i : i + 24], focused, scattered, fast
+                )
+
+    @staticmethod
+    def _visible_legs(p, d, points, depths, focused, scattered, fast):
+        """Depth-test a bounded batch of recorded finite segments in screen space."""
+        a = points[:, 0]
+        delta = points[:, 1] - a
+        lengths = np.hypot(*delta.T)
+        # Match the coarser navigation target. On settle use the original
+        # sample density. Include both exact endpoints at either scale.
+        count = min(8192, int(lengths.max() * (0.8 if fast else 1.6)) + 2)
+        t = np.linspace(0, 1, count)
+        x, y = (
+            np.floor((a[:, i, None] + t * delta[:, i, None]) * d.sampling).astype(int)
+            for i in (0, 1)
+        )
+        valid = (x >= 0) & (x < d.z.shape[1]) & (y >= 0) & (y < d.z.shape[0])
+        z = depths[:, :1] + t * (depths[:, 1:] - depths[:, :1])
+        valid[valid] = z[valid] >= d.z[y[valid], x[valid]] - 0.65 / d.camera.scale
+        valid[lengths < 0.5] = False
+        edges = np.diff(valid, axis=1, prepend=False, append=False)
+        lines = []
+        for (row, start), (_, stop) in np.argwhere(edges).reshape(-1, 2, 2):
+            v, w = a[row] + delta[row] * t[start], a[row] + delta[row] * t[stop - 1]
+            lines.append(QLineF(*v, *w))
+            if (focused or not fast) and (stop - start - 1) * lengths[row] > 42 * (count - 1):
+                arrow(p, v, w, 0.62, (9 if scattered else 11) if focused else 6)
+        if lines:
+            p.drawLines(lines)
 
     def _guides(self, p, cam, obj):
         c, axes = pose(obj)
@@ -341,7 +410,10 @@ class TechnicalView(QWidget):
         if self.layers["dimensions"] and self.selection == obj.id and not isinstance(obj, Laser):
             r = radius(obj)
             if isinstance(obj, Absorber):
-                r = obj.plate.outer[0]
+                c, axes = body_pose(obj)
+                origin = cam.project(c)
+                if not isinstance(obj.plate, ProfileBaffle):
+                    r = obj.plate.outer[0]
             a, b = cam.project([c - axes[:, 0] * r, c + axes[:, 0] * r])
             p.setPen(QPen(QColor(VIEW["outline"]), 1, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(*a), QPointF(*b))
@@ -359,12 +431,16 @@ class TechnicalView(QWidget):
         for obj in order:
             if obj.id not in self.hidden:
                 r = radius(obj) * cam.scale
-                busy.append(QRectF(*cam.project(pose(obj)[0]), 0, 0).adjusted(-r, -r, r, r))
+                center, axes = body_pose(obj)
+                span = np.zeros(2)
+                if isinstance(obj, Absorber):
+                    lo, hi = axial_limits(obj)
+                    span = abs(axes[:, 2] @ cam.basis[:, :2]) * (hi - lo) * cam.scale / 2
+                dx, dy = span + r
+                busy.append(QRectF(*cam.project(center), 0, 0).adjusted(-dx, -dy, dx, dy))
                 if self.layers["mounts"]:
                     _, base, size = foot(obj, self.floor)
-                    self._avoid.append(
-                        np.linspace(cam.project(base), cam.project(pose(obj)[0]), 14)
-                    )
+                    self._avoid.append(np.linspace(cam.project(base), cam.project(center), 14))
                     ext = size * cam.scale
                     busy.append(
                         QRectF(*cam.project(base), 0, 0).adjusted(
@@ -375,7 +451,7 @@ class TechnicalView(QWidget):
         for obj in order:
             if obj.id in self.hidden:
                 continue
-            c, axes = pose(obj)
+            c, axes = body_pose(obj)
             r = radius(obj) * cam.scale
             if isinstance(obj, Laser) and self.layers["mounts"]:
                 c -= radius(obj) * 2.5 * axes[:, 2]
@@ -391,6 +467,9 @@ class TechnicalView(QWidget):
                 f"{obj.id}    {title}", Qt.TextElideMode.ElideRight, 163
             )
             w = max(112, p.fontMetrics().horizontalAdvance(title) + 18)
+            p.setFont(font(12))
+            w = max([w] + [p.fontMetrics().horizontalAdvance(row) + 16 for row in rows])
+            p.setFont(font(12, True))
             h = 23 + (17 * len(rows) + 5 if rows else 0)
             choices = []
             for side in (-1, 1):
@@ -433,6 +512,16 @@ class TechnicalView(QWidget):
             if isinstance(obj, Laser) and self.layers["mounts"]:
                 fraction = 0.85
             start = anchor + 0.92 * r * fraction * direction
+            if isinstance(obj, Absorber):
+                # Anchor the leader on visible material even in a long or
+                # edge-on bore. Never point at the empty centre of a ring.
+                samples = np.linspace(anchor, target, max(2, int(np.linalg.norm(line) * 2)))
+                d = self._draft
+                x, y = np.floor(samples * d.sampling).astype(int).T
+                seen = d.owner[y.clip(0, d.owner.shape[0] - 1), x.clip(0, d.owner.shape[1] - 1)]
+                material = samples[seen == self.objects.index(obj) + 1]
+                if len(material):
+                    start = material[-1]
             p.drawLine(QPointF(*start), QPointF(*target))
             p.fillRect(box, QColor(255, 255, 255, 249))
             p.drawRect(box)

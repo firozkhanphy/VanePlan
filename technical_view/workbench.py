@@ -1,4 +1,4 @@
-"""Opt-in drawing workspace on the optical editor's document and worker."""
+"""Technical drawing workstation on the optical editor's document and worker."""
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QAction
@@ -24,7 +24,7 @@ from .example import drawing_bench
 from .icons import icon
 from .readout import Overview, sample_note
 from .records import RayInspector, StopTrial, pixel_label, route
-from .theme import stylesheet
+from .theme import UI, stylesheet
 from .viewport import TechnicalView
 
 
@@ -44,6 +44,11 @@ class Workbench(TraceWindow):
     def __init__(self):
         super().__init__()
         self.setStyleSheet(stylesheet())
+        self.activity.setStyleSheet(
+            "#activity {background:%(toolbar)s; border-bottom:1px solid %(border)s}"
+            "QLabel {background:transparent} QProgressBar {background:%(separator)s;border:0}"
+            "QProgressBar::chunk {background:%(primaryAction)s}" % UI
+        )
         self.upper.insertWidget(0, self.body.widget(0))
         for i in range(3):
             self.upper.setStretchFactor(i, int(i == 1))
@@ -62,9 +67,15 @@ class Workbench(TraceWindow):
         self.results.tabs.currentChanged.connect(self.sync_tabs)
         self.side.setTabText(0, "Inspector")
         self.statusBar().addPermanentWidget(self.title)
-        self.statusBar().addPermanentWidget(QLabel("  mm   ·   Illustrative mounts"))
+        self.mount_note = QLabel()
+        self.buttons["mounts"].toggled.connect(self.describe_mounts)
+        self.describe_mounts(self.buttons["mounts"].isChecked())
+        self.statusBar().addPermanentWidget(self.mount_note)
         self.resize(1580, 965)
         self.horizontal()
+
+    def describe_mounts(self, enabled):
+        self.mount_note.setText("  mm   ·   Illustrative mounts" if enabled else "  mm")
 
     def horizontal(self):
         if self.abandon():
@@ -125,17 +136,19 @@ class Workbench(TraceWindow):
         action("File", "Save as…", lambda: self.save_as(), shortcut="Ctrl+Shift+S")
         bar.addSeparator()
         self.undo = action("Edit", "Undo", self.revert, "undo")
-        action("Edit", "Trace settings…", self.configure)
         bar.addSeparator()
         action("View", "Drawing view", lambda: self.view.fit(-65, 20), "iso")
         action("View", "Top", lambda: self.view.fit(-90, 90))
         action("View", "Front", lambda: self.view.fit(-90, 0))
         action("View", "Fit", self.view.fit, "fit")
+        self.frame_selected = action(
+            "View", "Frame selection", self.view.frame_selection, shortcut="Ctrl+F"
+        )
         action("View", "Zoom in", lambda: self.zoom(1.2), "plus")
         action("View", "Zoom out", lambda: self.zoom(1 / 1.2), "minus")
         bar.addSeparator()
         for label, key, name in (
-            ("Measure", "dimensions", "measure"),
+            ("Diameter", "dimensions", "measure"),
             ("Grid", "grid", "grid"),
             ("Axes", "axes", "axes"),
             ("Paths", "paths", "paths"),
@@ -159,9 +172,8 @@ class Workbench(TraceWindow):
         self.stop.setEnabled(False)
         bar.addWidget(self.stop)
         bar.addSeparator()
-        settings = QPushButton("Settings…")
-        settings.clicked.connect(self.configure)
-        bar.addWidget(settings)
+        settings = action("Trace", "Settings…", self.configure)
+        bar.addAction(settings)
         action("Experiment", "Horizontal bench + stop", self.horizontal)
         action("Experiment", "Folded mirror", self.example)
         self.menu["Experiment"].addSeparator()
@@ -173,6 +185,9 @@ class Workbench(TraceWindow):
 
         def changed():
             active = self.jobs.current is not None
+            # The toolbar owns cancellation. Keep the shared activity strip
+            # for phase, elapsed time, failure details and retry only.
+            self.activity.stop.hide()
             self.stop.setEnabled(active)
             stop.setEnabled(active)
             self.start_action.setEnabled(not active)
@@ -192,6 +207,10 @@ class Workbench(TraceWindow):
 
     def component_panel(self):
         panel = super().component_panel()
+        self.baffle_action.setIcon(icon("baffle"))
+        self.menu["Experiment"].insertAction(
+            self.menu["Experiment"].actions()[0], self.baffle_action
+        )
         layout = panel.layout()
         layout.setContentsMargins(6, 5, 6, 6)
         layout.setSpacing(4)
@@ -258,7 +277,8 @@ class Workbench(TraceWindow):
         self.records = QPushButton("Ray data…")
         self.records.clicked.connect(self.open_records)
         line.addWidget(self.records)
-        self.reset_path = QPushButton("Overview")
+        self.reset_path = QPushButton("All rays")
+        self.reset_path.setToolTip("Show all retained examples (Ctrl+L)")
         self.reset_path.clicked.connect(self.all_paths)
         line.addWidget(self.reset_path)
         layout.addLayout(line)
@@ -316,6 +336,9 @@ class Workbench(TraceWindow):
         self.state_note.setText("\n".join(notes))
         self.state_note.setVisible(bool(notes))
         self.hide_selected.setEnabled(self.selection is not None and self.selection not in omitted)
+        self.frame_selected.setEnabled(
+            self.hide_selected.isEnabled() and self.selection not in hidden
+        )
         self.hide_selected.setText(
             "Show selected drawing" if self.selection in hidden else "Hide selected drawing only"
         )
@@ -527,5 +550,5 @@ class Workbench(TraceWindow):
             self.results.tabs.setCurrentIndex(self.summary)
         else:
             self.sync_tabs()
-        h = min(255, max(175, self.middle.height() - 500))
+        h = min(255, max(210, self.middle.height() - 500))
         self.middle.setSizes([self.middle.height() - h, h])

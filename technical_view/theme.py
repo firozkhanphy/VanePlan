@@ -5,9 +5,11 @@ from pathlib import Path
 
 from PySide6.QtGui import QFont
 
-TOKENS = json.loads(
-    (Path(__file__).resolve().parents[1] / "docs/design/theme-tokens.json").read_text("utf8")
-)
+_root = Path(__file__).resolve().parent
+_tokens = _root / "design/theme-tokens.json"
+if not _tokens.is_file():  # In a source checkout, use the same file as the wheel build.
+    _tokens = _root.parent / "docs/design/theme-tokens.json"
+TOKENS = json.loads(_tokens.read_text("utf8"))
 UI = TOKENS["ui"]
 VIEW = TOKENS["viewport"]
 DENSITY = TOKENS["density"]

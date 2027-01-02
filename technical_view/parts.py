@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from baffle_profile import ProfileBaffle
 from optical_trace import Absorber, Detector, Laser, Mirror
 
 from .drawing import WORLD, X, Y, Z, heat
@@ -16,10 +17,27 @@ def pose(obj):
 
 def radius(obj):
     if isinstance(obj, Absorber):
+        if isinstance(obj.plate, ProfileBaffle):
+            return obj.plate.profile.outer_radius
         return max(obj.plate.outer)
     if isinstance(obj, Laser):
         return 3.2 * obj.radius_mm(0)
     return obj.radius_mm
+
+
+def axial_limits(obj):
+    p = obj.plate
+    if isinstance(p, ProfileBaffle):
+        return p.profile.z_min, p.profile.z_max
+    return -p.thickness / 2, p.thickness / 2
+
+
+def body_pose(obj):
+    """Drawing anchor for labels and mounts. Measurements use pose() instead."""
+    center, axes = pose(obj)
+    if isinstance(obj, Absorber):
+        center += 0.5 * sum(axial_limits(obj)) * axes[:, 2]
+    return center, axes
 
 
 def description(obj):
@@ -38,6 +56,14 @@ def description(obj):
     if isinstance(obj, Detector):
         return "Detector", [f"R = {obj.radius_mm:g} mm", f"N = {obj.pixels} × {obj.pixels}"]
     p = obj.plate
+    if isinstance(p, ProfileBaffle):
+        profile = p.profile
+        start, end = profile.stations[0][1], profile.stations[-1][1]
+        return "Profile baffle", [
+            f"Outer R {profile.outer_radius:g} mm",
+            f"R {start:g} → {end:g} mm",
+            f"Min R {profile.min_bore_radius:g} · t {profile.thickness:g} mm",
+        ]
 
     def size(shape, pair):
         return " × ".join(
@@ -51,7 +77,7 @@ def description(obj):
 
 
 def foot(obj, floor):
-    c, axes = pose(obj)
+    c, axes = body_pose(obj)
     r = radius(obj)
     if isinstance(obj, Laser):
         c = c - 2.45 * r * axes[:, 2]
@@ -59,12 +85,17 @@ def foot(obj, floor):
         c -= sum(a * np.sign(a[2]) * 1.18 * r for a in axes.T[:2])
     elif isinstance(obj, Absorber):
         u, v, n = axes.T
-        dims = np.array(obj.plate.outer)
+        profile = isinstance(obj.plate, ProfileBaffle)
+        dims = np.array([r, r] if profile else obj.plate.outer)
         direction = dims * np.array([u[2], v[2]])
-        if obj.plate.outline == "box":
+        if not profile and obj.plate.outline == "box":
             direction = np.sign(direction)
-        elif np.linalg.norm(direction):
+        elif np.linalg.norm(direction) > 1e-12 * r:
             direction /= np.linalg.norm(direction)
+        else:
+            direction = np.array([1.0, 0.0])
+        lo, hi = axial_limits(obj)
+        c -= n * np.sign(n[2]) * (hi - lo) / 2
         c -= axes[:, :2] @ (dims * direction)
     else:
         n = axes[:, 2]
@@ -100,7 +131,7 @@ def mount(d, obj, floor, fine):
         d.plane(screw + 0.11 * r * X, np.column_stack((Y, Z, X)), (r * 0.072,) * 2, tone=61)
 
 
-def illustrate(d, obj, housing, detector=None):
+def illustrate(d, obj, housing, detector=None, *, fine=True):
     c, axes = pose(obj)
     n = axes[:, 2]
     r = radius(obj)
@@ -108,23 +139,29 @@ def illustrate(d, obj, housing, detector=None):
     if isinstance(obj, Laser):
         if housing:
             d.drum(c - 2.43 * r * n, r, 4.84 * r, axes, 215)
-            for k in (0.15, 4.68):
-                d.drum(c - k * r * n, 1.015 * r, 0.15 * r, axes, 178)
-            d.drum(c - 0.045 * r * n, 0.61 * r, 0.09 * r, axes, 119)
+            if fine:
+                for k in (0.15, 4.68):
+                    d.drum(c - k * r * n, 1.015 * r, 0.15 * r, axes, 178)
+                d.drum(c - 0.045 * r * n, 0.61 * r, 0.09 * r, axes, 119)
         d.plane(c, axes, (obj.radius_mm(0),) * 2, tone=37)
     elif isinstance(obj, Mirror):
         if housing:
             d.drum(c - n * 0.113 * r, 1.018 * r, 0.224 * r, axes, 213)
-            d.drum(c - n * 0.19 * r, 1.021 * r, 0.024 * r, axes, 158)
-        d.plane(c, axes, (r, r), tone=199 if front else 145, polish=front)
+            if fine:
+                d.drum(c - n * 0.19 * r, 1.021 * r, 0.024 * r, axes, 158)
+        d.plane(c, axes, (r, r), tone=199 if front else 145, polish=front and fine)
     elif isinstance(obj, Absorber):
         p = obj.plate
-        d.solid(c, axes, p.outer, p.thickness / 2, 94, p.outline, p.opening, p.hole, 60)
+        if isinstance(p, ProfileBaffle):
+            d.profile(c, axes, p.profile)
+        else:
+            d.solid(c, axes, p.outer, p.thickness / 2, 94, p.outline, p.opening, p.hole, 60)
     else:
         if housing:
             d.box(c - 0.117 * r * n, (1.19 * r, 1.19 * r, 0.115 * r), axes)
-            d.box(c - 0.045 * r * n, (1.20 * r, 1.20 * r, 0.04 * r), axes, 181)
-            d.plane(c - 0.001 * r * n, axes, (1.085 * r,) * 2, "box", tone=70)
+            if fine:
+                d.box(c - 0.045 * r * n, (1.20 * r, 1.20 * r, 0.04 * r), axes, 181)
+                d.plane(c - 0.001 * r * n, axes, (1.085 * r,) * 2, "box", tone=70)
         sensor = None
         if front and detector:
             values = np.asarray(detector["pixel_w"])

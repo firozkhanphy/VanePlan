@@ -1,21 +1,7 @@
-"""Launch from a VanePlan source checkout with the desktop extra."""
+"""Use the same launcher, smoke test and fallback as the desktop command."""
 
-import sys
-
-from PySide6.QtWidgets import QApplication
-
-from .theme import font
-from .workbench import Workbench
-
-
-def main():
-    app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    app.setFont(font())
-    win = Workbench()
-    win.showMaximized()
-    return app.exec()
+from bench_desktop import main
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
