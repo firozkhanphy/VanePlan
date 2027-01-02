@@ -15,6 +15,8 @@ from baffle_profile import ProfileBaffle
 TEAL = "#51dfc7"
 BLUE = "#7aaaff"
 AMBER = "#ffbf66"
+TRACE_MAIN = "#ff6666"
+TRACE_SCATTER = "#50dd79"
 PINK = "#ff8099"
 PALE = "#bbccda"
 
@@ -366,27 +368,16 @@ class TraceView(View):
         for part in self.parts:
             obj = part.optic
             center, axes = optical_geometry(obj)
-            if isinstance(obj, optical.Laser):
-                radius = obj.radius_mm(0)
-            elif part.profiled:
-                body = BaffleDisplay.of(obj.plate)
-                rims = body.outer_rims(center, axes, theta)
-                points.extend(np.vstack(rims))
-                objects.append((part, center, axes, None, rims))
-                continue
-            elif isinstance(obj, optical.Absorber):
-                radius = obj.plate.outer[0]
+            if isinstance(obj, optical.Absorber):
+                rims = BaffleDisplay.of(obj.plate).outer_rims(center, axes, theta)
             else:
-                radius = obj.radius_mm
-            ring = np.outer(np.cos(theta), axes[:, 0]) + np.outer(np.sin(theta), axes[:, 1])
-            thickness = obj.plate.thickness if isinstance(obj, optical.Absorber) else 0
-            rims = [
-                center + radius * ring + offset * axes[:, 2]
-                for offset in ([-thickness / 2, thickness / 2] if thickness else [0])
-            ]
-            for rim in rims:
-                points.extend(rim)
-            objects.append((part, center, axes, ring, rims))
+                radius = obj.radius_mm(0) if isinstance(obj, optical.Laser) else obj.radius_mm
+                ring = np.outer(np.cos(theta), axes[:, 0]) + np.outer(np.sin(theta), axes[:, 1])
+                rims = [center + radius * ring]
+            points.extend(np.vstack(rims))
+            objects.append((part, center, axes, rims))
+        if self.measure:
+            points.extend(optical_geometry(o)[0] for o in self.measure)
         xyz = np.array(points or [[0, 0, 0], [100, 80, 40]])
         projected = xyz @ projection
         mid = (projected.max(axis=0) + projected.min(axis=0)) / 2
@@ -454,14 +445,14 @@ class TraceView(View):
             text(w / 2 - 128, h / 2 + 20, "Choose + Add to place your first component.", PALE, 12)
         labels = []
         occupied = []
-        for part, center, axes, ring, rims in objects:
+        for part, center, axes, rims in objects:
             obj = part.optic
             c = xy(center)
             color = optical_color(obj)
             active = part.id == self.selection
             hit = QPainterPath()
             hit.addEllipse(c, 12, 12)
-            if part.profiled:
+            if isinstance(obj, optical.Absorber):
                 body = BaffleDisplay.of(obj.plate)
                 # The pose origin need not be inside the body. Project the actual
                 # axial span and anchor the caption to its visible midpoint.
@@ -474,26 +465,12 @@ class TraceView(View):
                     scale,
                     active,
                 )
-                if active and self.guides and not self.path:
-                    arrow(c, xy(center + axes[:, 2] * (body.midpoint + 45 / scale)), color, 1.4)
-                boundary = hit.boundingRect().adjusted(-4, -4, 4, 4)
-                occupied.append(boundary)
-                labels.append((part, c, color, active, boundary))
-                self.targets.append((part.id, hit))
-                continue
-            if isinstance(obj, optical.Absorber) and len(rims) == 2:
-                for i in range(0, 80, 4):
-                    pen("#607d98")
-                    p.drawLine(xy(rims[0][i]), xy(rims[1][i]))
-            for rim in rims:
+            else:
+                rim = rims[0]
                 shape = QPainterPath()
                 shape.addPolygon(QPolygonF([xy(q) for q in rim]))
                 shape.closeSubpath()
                 hit = hit.united(shape)
-                if isinstance(obj, optical.Absorber):
-                    bore = rim + ring * (obj.plate.hole[0] - obj.plate.outer[0])
-                    shape.addPolygon(QPolygonF([xy(q) for q in bore]))
-                    shape.closeSubpath()
                 pen(color, 2 if active else 1.4)
                 fill = QColor(color)
                 fill.setAlpha(100 if isinstance(obj, optical.Mirror) else 55)
@@ -517,17 +494,17 @@ class TraceView(View):
                 if self.guides and not self.path:
                     # Only extend the source axis. No inferred reflections or connections.
                     reach = max([float((q - center) @ axes[:, 2]) for _, q, *_ in objects] + [25.0])
-                    arrow(c, xy(center + axes[:, 2] * reach), color, 1.6, 0.67, True)
+                    arrow(c, xy(center + axes[:, 2] * reach), "#b0bcca", 1.6, 0.67, True)
             if (
                 not active
                 and (self.guides or isinstance(obj, optical.Laser))
                 and not (self.path and isinstance(obj, optical.Absorber))
             ):
-                arrow(c, xy(center + axes[:, 2] * 32 / scale), color, 1.8)
+                arrow(c, c + QPointF(*(axes[:, 2] @ projection)) * 32, color, 1.8)
             if active and self.guides:
                 # A detector normal often coincides with the ray itself. Move the
                 # selected frame into a separate key when inspecting a path.
-                root = QPointF(63, 80) if self.path else c
+                root = QPointF(63, 80) if self.path else xy(center)
                 if self.path:
                     text(
                         14,
@@ -547,10 +524,11 @@ class TraceView(View):
                             tip.x() + 5, tip.y() + 3, name, "#edf7ff" if j < 2 else color, 10, True
                         )
                         occupied.append(QRectF(tip.x(), tip.y() - 10, 17, 18))
-            pen(color, 1.5)
-            p.setBrush(QColor("#0c1c2c"))
-            p.drawEllipse(c, 3, 3)
-            p.setBrush(Qt.BrushStyle.NoBrush)
+            if not isinstance(obj, optical.Absorber):
+                pen(color, 1.5)
+                p.setBrush(QColor("#0c1c2c"))
+                p.drawEllipse(c, 3, 3)
+                p.setBrush(Qt.BrushStyle.NoBrush)
             if active:
                 pen("#e5f7ff", 1, Qt.PenStyle.DashLine)
                 distance = max(
@@ -567,22 +545,20 @@ class TraceView(View):
             pen("#f1f3fc", 1.3, Qt.PenStyle.DotLine)
             p.drawLine(a, b)
         if self.path:
-            color = TEAL
+            color = TRACE_MAIN
             steps = self.path["steps"]
             for prev, nxt in zip(steps, steps[1:]):
                 if nxt["position_mm"] is None:
                     continue
                 if prev["event"] == "lambertian":
-                    color = AMBER
+                    color = TRACE_SCATTER
                 a, b = (xy(x["position_mm"]) for x in (prev, nxt))
                 for fraction in np.linspace(0, 1, 25):
                     q = a + (b - a) * float(fraction)
                     occupied.append(QRectF(q.x() - 4, q.y() - 4, 8, 8))
                 pen("#64050e19", 7)
                 p.drawLine(a, b)
-                pen("#395ad9be" if color == TEAL else "#3affbe67", 5)
-                p.drawLine(a, b)
-                arrow(a, b, color, 2.4, 0.58)
+                arrow(a, b, color, 2.8 if color == TRACE_MAIN else 1.9, 0.58)
                 p.setBrush(QColor(color))
                 pen("#0c1c2c", 1.3)
                 p.drawEllipse(b, 4, 4)
@@ -627,11 +603,11 @@ class TraceView(View):
             self.targets.append((part.id, target))
         text(14, 20, "ORTHOGRAPHIC   /   mm", "#a5bfd4", 10, True)
         if self.path and w >= 435:
-            arrow(QPointF(w - 252, 16), QPointF(w - 228, 16), TEAL, 2)
-            text(w - 221, 20, "Unscattered", TEAL, 11, True)
+            arrow(QPointF(w - 252, 16), QPointF(w - 228, 16), TRACE_MAIN, 2.8)
+            text(w - 221, 20, "Unscattered", TRACE_MAIN, 11, True)
             if any(s["event"] == "lambertian" for s in self.path["steps"]):
-                arrow(QPointF(w - 124, 16), QPointF(w - 100, 16), AMBER, 2)
-                text(w - 93, 20, "Scattered", AMBER, 11, True)
+                arrow(QPointF(w - 124, 16), QPointF(w - 100, 16), TRACE_SCATTER, 1.9)
+                text(w - 93, 20, "Scattered", TRACE_SCATTER, 11, True)
         scale_width = step * scale
         pen(PALE)
         p.drawLine(QPointF(w - 20 - scale_width, h - 17), QPointF(w - 20, h - 17))
@@ -693,6 +669,17 @@ class BaffleDisplay:
         axial = scale * math.hypot(*axis)
         radius = self.outer * scale
         half = self.thickness * axial / 2
+        if not self.thickness and abs(depth) * radius < 0.35:
+            # A sheet seen edge-on has line extent only. Widen its pick
+            # tolerance in screen pixels without drawing a fictitious wall.
+            p.save()
+            p.setTransform(transform, True)
+            p.setPen(QPen(QColor("#9ac3fa" if selected else "#798a9b"), 1.4))
+            p.drawLine(QPointF(0, -radius), QPointF(0, radius))
+            p.restore()
+            pick = QPainterPath()
+            pick.addRect(QRectF(-3, -radius, 6, 2 * radius))
+            return transform.map(pick)
 
         def disk(x, r):
             path = QPainterPath()
@@ -749,3 +736,239 @@ class BaffleDisplay:
             p.drawPath(silhouette)
         p.restore()
         return transform.map(silhouette.subtracted(through))
+
+
+# Baffle detail views share the same local geometry as the workbench projection.
+GRAPHITE = "#343b43"
+DIMENSION = "#254869"
+FOCUS = "#0754b8"
+
+
+class BafflePreview(QWidget):
+    """Orthographic detail view in the baffle's own frame."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(204, 147)
+        self.body = None
+        self.tilt = 53
+        self.start = None
+        self.setCursor(Qt.CursorShape.SizeHorCursor)
+        self.setToolTip(
+            "Drag left or right to rotate the local view. Dashed curves mark hidden bore rims."
+        )
+
+    def orient(self, angle):
+        self.tilt = angle
+        self.update()
+
+    def mousePressEvent(self, event):
+        self.start = event.position().x(), self.tilt
+
+    def mouseMoveEvent(self, event):
+        if self.start:
+            x, angle = self.start
+            self.orient(min(180, max(0, angle + (event.position().x() - x) * 0.7)))
+
+    def mouseReleaseEvent(self, event):
+        self.start = None
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        try:
+            p.fillRect(self.rect(), QColor("#fcfdfe"))
+            if not self.body:
+                return
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            b = self.body
+            a = math.radians(self.tilt)
+            depth = -math.cos(a)
+            az = math.radians(-18)
+            axis = np.array([math.cos(az), math.sin(az)]) * math.sin(a)
+            extent = 2 * b.outer * np.sqrt(np.maximum(0, 1 - axis**2)) + b.thickness * np.abs(axis)
+            scale = min(
+                (self.width() - 28) / max(extent[0], 1e-20),
+                (self.height() - 46) / max(extent[1], 1e-20),
+            )
+            center = QPointF(self.width() / 2, self.height() / 2 - 7)
+            b.draw(p, center, axis, depth, scale, hidden=True)
+            side = "Entrance" if self.tilt < 90 else "Exit" if self.tilt > 90 else "Edge"
+            p.setPen(QColor(DIMENSION))
+            p.drawText(
+                QRectF(0, self.height() - 22, self.width(), 20),
+                Qt.AlignmentFlag.AlignCenter,
+                f"{side} view    ·    Drag to rotate",
+            )
+        finally:
+            p.end()
+
+
+class BaffleSection(QWidget):
+    """Live meridional section. Axial expansion is labelled and optional."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(370, 320)
+        self.body = None
+        self.equal = False
+        self.station = -1
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.fillRect(self.rect(), QColor("#fcfdfe"))
+            if self.body:
+                self.draw(p, self.body)
+            else:
+                p.setPen(QColor(GRAPHITE))
+                p.drawText(
+                    self.rect(),
+                    Qt.AlignmentFlag.AlignCenter,
+                    "Check the dimensions to view the section.",
+                )
+        finally:
+            p.end()
+
+    def draw(self, p, b):
+        w, h = self.width(), self.height()
+        mid = w / 2
+        y0 = h / 2 + 7
+        stations = b.stations
+        z1, r1 = stations[0]
+        z2, r2 = stations[-1]
+        width = w - 190
+        height = h - 202
+        sy = height / (2 * b.outer)
+        sx = width / b.thickness if b.thickness else sy
+        if self.equal or not b.thickness:
+            sx = sy = min(sx, sy)
+
+        def x(z):
+            return mid + ((z - z1) - b.thickness / 2) * sx
+
+        lo, hi = x(z1), x(z2)
+        top, bottom = y0 - b.outer * sy, y0 + b.outer * sy
+
+        def line(ax, ay, bx, by, color="#8193a6", weight=1, style=Qt.PenStyle.SolidLine):
+            p.setPen(QPen(QColor(color), weight, style))
+            p.drawLine(QPointF(ax, ay), QPointF(bx, by))
+
+        def text(cx, cy, value, color=DIMENSION, bold=False, size=12):
+            f = QFont(p.font())
+            f.setPixelSize(size)
+            f.setBold(bold)
+            p.setFont(f)
+            p.setPen(QColor(color))
+            length = p.fontMetrics().horizontalAdvance(value)
+            p.drawText(QPointF(cx - length / 2, cy + 4), value)
+
+        def arrow(px, py, dx, dy):
+            c = QPointF(px, py)
+            v = QPointF(dx, dy)
+            n = QPointF(-dy, dx)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(DIMENSION))
+            p.drawPolygon(QPolygonF([c, c - v * 7 + n * 2.5, c - v * 7 - n * 2.5]))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+        for i in range(0, w, 22):
+            line(i, 0, i, h, "#edf1f5", 0.65)
+        for j in range(0, h, 22):
+            line(0, j, w, j, "#edf1f5", 0.65)
+        # Exterior radius, entrance/exit radii and axial limits are all read
+        # from the real stations. Neither drawing scale feeds the form.
+        for sign in (-1, 1):
+            points = [QPointF(x(z), y0 + sign * r * sy) for z, r in stations]
+            if b.thickness:
+                points.extend(
+                    [QPointF(hi, y0 + sign * b.outer * sy), QPointF(lo, y0 + sign * b.outer * sy)]
+                )
+                path = QPainterPath()
+                path.addPolygon(QPolygonF(points))
+                path.closeSubpath()
+                p.fillPath(path, QColor("#e4e9ef"))
+                p.save()
+                p.setClipPath(path)
+                for i in range(-h, w, 9):
+                    line(i, 0, i + h, h, "#9da9b6", 0.75)
+                p.restore()
+                p.setPen(QPen(QColor(GRAPHITE), 1.6))
+                p.drawPath(path)
+            else:
+                line(mid, y0 + sign * r1 * sy, mid, y0 + sign * b.outer * sy, GRAPHITE, 2)
+            for i, pt in enumerate(points[: len(stations)]):
+                if i == self.station or len(stations) < 20:
+                    p.setPen(QPen(QColor(FOCUS), 1.4))
+                    p.setBrush(QColor(FOCUS if i == self.station else "white"))
+                    radius = 4 if i == self.station else 2.5
+                    p.drawEllipse(pt, radius, radius)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+        line(12, y0, w - 16, y0, "#5b7186", 1, Qt.PenStyle.DashDotLine)
+        arrow(w - 13, y0, 1, 0)
+        text(w - 42, y0 + 16, "Axis  +z", DIMENSION, True)
+        if z1 <= 0 <= z2 and b.thickness and lo + 4 < x(0) < hi - 4:
+            line(x(0), top - 6, x(0), bottom + 6, "#6783a3", 0.85, Qt.PenStyle.DashLine)
+
+        # Dimension the two mouths with leaders, keeping text outside the solid.
+        for i, (px, rad, side) in enumerate(((lo, r1, -1), (hi, r2, 1))):
+            yy = y0 - sy * rad
+            tip = px + side * 25
+            line(px, yy, tip, yy, FOCUS)
+            line(tip, yy, tip + side * 10, yy - 14, FOCUS)
+            text(px + side * 47, yy - 24, f"R {rad:.6g}", FOCUS, True)
+            tx = mid + side * max(71, (hi - lo) / 2)
+            text(tx, 19, "ENTRANCE" if i == 0 else "EXIT", GRAPHITE, True)
+            text(tx, 38, f"z = {(z1,z2)[i]:.8g}", DIMENSION)
+        rx = lo - 51
+        line(lo - 4, bottom, rx - 6, bottom)
+        line(rx, y0, rx, bottom, DIMENSION)
+        arrow(rx, y0, 0, -1)
+        arrow(rx, bottom, 0, 1)
+        p.save()
+        p.translate(rx - 12, (bottom + y0) / 2)
+        p.rotate(-90)
+        text(0, 0, f"Outer R {b.outer:.6g}", DIMENSION, True)
+        p.restore()
+        # Segment chain for standard profiles and short custom stations.
+        span = hi - lo
+        if b.thickness:
+            for px in (lo, hi):
+                line(px, top - 5, px, top - 33)
+            line(lo, top - 28, hi, top - 28, DIMENSION)
+            outside = span < 26
+            for px, s in ((lo, -1), (hi, 1)):
+                if outside:
+                    line(px, top - 28, px + s * 14, top - 28, DIMENSION)
+                arrow(px, top - 28, s if not outside else -s, 0)
+        text(mid, top - 42, f"Thickness   {b.thickness:.6g} mm", DIMENSION, True)
+        if len(stations) > 2 and len(stations) <= 6 and span > 155:
+            for z, r in stations:
+                line(x(z), bottom + 4, x(z), bottom + 26)
+            line(lo, bottom + 20, hi, bottom + 20, DIMENSION)
+            for (za, ra), (zb, rb) in zip(stations, stations[1:]):
+                a, c = x(za), x(zb)
+                if c - a > 18:
+                    arrow(a, bottom + 20, -1, 0)
+                    arrow(c, bottom + 20, 1, 0)
+                label = f"{zb-za:.5g}"
+                if c - a > len(label) * 7 + 5 or ra == rb and len(stations) <= 4:
+                    text(
+                        (a + c) / 2, bottom + 36, label, FOCUS if ra == rb else DIMENSION, ra == rb
+                    )
+        if 0 <= self.station < len(stations):
+            z, r = stations[self.station]
+            message = f"Station {self.station+1}     z {z:.7g}     R {r:.7g} mm"
+        elif not b.thickness:
+            message = "Sheet   ·   Coincident faces"
+        else:
+            message = f"Open bore     ·     Minimum R {min(r for z,r in stations):.6g} mm"
+        text(mid, h - 34, message, GRAPHITE, True)
+        text(
+            mid,
+            h - 14,
+            "Equal scale" if sx == sy else f"Axial scale ×{sx/sy:.3g} relative to radial",
+            DIMENSION,
+            False,
+            11,
+        )

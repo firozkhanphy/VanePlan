@@ -57,7 +57,8 @@ from bench import (
     return_leg,
     write_csv,
 )
-from bench_explorer import Explorer, MapPanel, SHAPES, TraceResults, power_text
+from baffle_profile import AxisymmetricProfile, ProfileBaffle
+from bench_explorer import BaffleEditor, Explorer, MapPanel, SHAPES, TraceResults, power_text
 from bench_jobs import Activity, Grid, Job, Part, Simulation, TraceProject
 from bench_view import TraceView, View, optical_geometry
 
@@ -1079,8 +1080,10 @@ def pose(center, angles):
 
 
 class TraceInspector(QWidget):
+    supports_profiles = False
     changed = Signal()
     applyRequested = Signal()
+    baffleRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -1183,7 +1186,7 @@ class TraceInspector(QWidget):
                     f"Local z   {profile.z_min:g} to {profile.z_max:g}     ·     {len(profile.stations)} stations"
                 )
             )
-            note = "XYZ locates local z = 0. N points from entrance to exit. Delete removes this baffle from the experiment."
+            note = "XYZ locates local z = 0. N points from entrance to exit. Delete removes this baffle from the trace."
         elif isinstance(obj, optical.Absorber):
             form.addWidget(section("BLACK STOP   /   mm"))
             field("outer", obj.plate.outer[0], "Outer radius (mm)")
@@ -1203,6 +1206,12 @@ class TraceInspector(QWidget):
             else:
                 field("pixels", obj.pixels, "Pixels per side")
                 note = "N points toward the active side. The detector terminates a ray on either face. Back hits are absorbed."
+        if isinstance(obj, optical.Absorber) and self.supports_profiles:
+            self.design = button("Edit baffle…", self.baffleRequested.emit)
+            self.design.setStyleSheet(
+                "color:#0754b8;border-color:#94b2dc;background:#eff5fd;font-weight:bold"
+            )
+            form.addWidget(self.design)
         form.addWidget(self.derived)
         hint = label(note)
         hint.setWordWrap(True)
@@ -1421,6 +1430,7 @@ class TraceWindow(QMainWindow):
         self.upper.setHandleWidth(1)
         self.middle.addWidget(self.upper)
         self.upper.addWidget(self.viewport_panel())
+        self.baffle_action.setEnabled(getattr(self.view, "supports_profiles", False))
         self.upper.addWidget(self.properties_panel())
         self.results = TraceResults()
         self.middle.addWidget(self.results)
@@ -1508,6 +1518,7 @@ class TraceWindow(QMainWindow):
             ],
             True,
         )
+        self.baffle_action = self.add.menu().addAction("Design baffle…", self.new_baffle)
         sidebar.addLayout(row(label("Components", "title"), None, self.add))
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -1550,6 +1561,9 @@ class TraceWindow(QMainWindow):
         self.view = TraceView()
         self.view.selected.connect(self.select)
         self.guides = QCheckBox("Guides")
+        self.guides.setToolTip(
+            "Show construction axes and normals. All components still participate in the trace."
+        )
         self.guides.setChecked(True)
         self.guides.toggled.connect(self.toggle_guides)
         self.view_mode = label("GEOMETRY", "section")
@@ -1585,6 +1599,8 @@ class TraceWindow(QMainWindow):
         self.side.addTab("Detector map")
         panel.addWidget(self.side)
         self.inspector = TraceInspector()
+        self.inspector.supports_profiles = getattr(self.view, "supports_profiles", False)
+        self.inspector.baffleRequested.connect(self.edit_baffle)
         self.inspector.discard.clicked.connect(self.revert)
         self.inspector.changed.connect(self.drafting)
         self.inspector.applyRequested.connect(self.apply)
@@ -1872,6 +1888,44 @@ class TraceWindow(QMainWindow):
         elif self.history:
             self.project, uid = self.history.pop()
             self.refresh(uid)
+
+    def new_baffle(self):
+        if not self.apply():
+            return
+        index = 1
+        while True:
+            suffix = str(index) if index > 1 else ""
+            uid = "B" + suffix
+            name = ("Baffle " + suffix).strip()
+            if not self.project.part(uid) and all(p.name != name for p in self.project.parts):
+                break
+            index += 1
+        pose = next(o.plate for o in experiment(True).surfaces if isinstance(o, optical.Absorber))
+        profile = AxisymmetricProfile.cylinder(pose.outer[0], pose.hole[0], 4.0)
+        body = ProfileBaffle(pose.name, pose.center, profile, pose.az, pose.el, pose.roll)
+        self.design_baffle(Part(name, optical.Absorber(uid, body), "cylinder"), creating=True)
+
+    def edit_baffle(self):
+        if self.apply():
+            self.design_baffle(self.project.part(self.selection), creating=False)
+
+    def design_baffle(self, part, *, creating):
+        others = {p.name for p in self.project.parts if p.id != part.id}
+        dialog = BaffleEditor(self, part, creating=creating, other_names=others)
+        try:
+            if not dialog.exec() or dialog.draft == part and not creating:
+                return
+            draft = dialog.draft
+            parts = (
+                self.project.parts + (draft,)
+                if creating
+                else tuple(draft if p.id == part.id else p for p in self.project.parts)
+            )
+            self.commit(replace(self.project, parts=parts), part.id)
+            if creating:
+                self.fit()
+        finally:
+            dialog.deleteLater()
 
     def create(self, kind, duplicate=None):
         if not self.apply():
