@@ -59,7 +59,7 @@ def _disk(surface, origins, directions):
     return t
 
 
-def _nearest(surfaces, last):
+def _nearest(surfaces, last, surface_hits=None):
     """No origin nudges. A straight outgoing ray cannot re-hit its own plane."""
     origins, directions = last.points, last.outgoing
     distance = np.full(len(origins), np.inf)
@@ -70,7 +70,11 @@ def _nearest(surfaces, last):
         if obj.id == last.component:
             continue
         if isinstance(obj, Absorber):
-            t = obj.distance_mm(origins, directions)
+            if surface_hits is not None:
+                t, hit_meta = obj.surface_hit(origins, directions)
+                surface_hits[index] = hit_meta
+            else:
+                t = obj.distance_mm(origins, directions)
         else:
             t = _disk(obj, origins, directions)
         hit = np.isfinite(t)
@@ -103,13 +107,14 @@ def _cosine(frame, normal, uv):
     )
 
 
-def propagate(scene, settings, seed, record):
+def propagate(scene, settings, seed, record, *, absorber_callback=None):
     """Group rays sharing a history. record(path) receives each terminal batch."""
     root, scatter_uv = launch(scene.laser, settings, seed)
 
     def visit(path, reflections, scattered):
         last = path[-1]
-        which, distance = _nearest(scene.surfaces, last)
+        surface_hits = {} if absorber_callback is not None else None
+        which, distance = _nearest(scene.surfaces, last, surface_hits)
         for index in np.unique(which):
             rows = np.flatnonzero(which == index)
             if index < 0:
@@ -121,20 +126,27 @@ def propagate(scene, settings, seed, record):
             obj = scene.surfaces[index]
             if isinstance(obj, Absorber):
                 point = last.points[rows] + distance[rows, None] * last.outgoing[rows]
-                record(
-                    path
-                    + (
-                        Event(
-                            obj.id,
-                            "material",
-                            "absorb",
-                            last.samples[rows],
-                            point,
-                            None,
-                            last.weight,
-                        ),
-                    )
+                terminal_path = path + (
+                    Event(
+                        obj.id,
+                        "material",
+                        "absorb",
+                        last.samples[rows],
+                        point,
+                        None,
+                        last.weight,
+                    ),
                 )
+                record(terminal_path)
+                if absorber_callback is not None:
+                    raw_meta = surface_hits.get(index)
+                    if raw_meta is not None:
+                        hit_meta = raw_meta.take(rows)
+                    else:
+                        hit_meta = obj.classify_hits(
+                            last.points[rows], last.outgoing[rows], distance[rows]
+                        )
+                    absorber_callback(terminal_path, hit_meta)
                 continue
             f = obj.frame
             front = last.outgoing[rows] @ f.normal < 0

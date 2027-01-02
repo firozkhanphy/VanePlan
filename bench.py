@@ -7,6 +7,9 @@ import csv
 import functools
 import json
 import math
+import os
+import tempfile
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
 from itertools import product
 from pathlib import Path
@@ -14,6 +17,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import qmc
 
+import beamtube
 from baffle_profile import (
     AxisymmetricProfile,
     ProfileBaffle,
@@ -28,24 +32,67 @@ SCHEMA = "vaneplan.bench/1"
 SCHEMA_PROFILES = "vaneplan.bench/2"
 
 
-def numbers(values):
-    if any(
-        type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1e8
-        for x in values
-    ):
+@contextmanager
+def _atomic_text(path, *, newline=None):
+    """Publish only a flushed, synced and closed sibling file (also on Windows)."""
+    path = Path(path)
+    temp = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline=newline, dir=path.parent,
+        prefix=".vaneplan-", suffix=".tmp", delete=False,
+    )
+    try:
+        with temp:
+            yield temp
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, path)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
+
+
+def _native(value):
+    """Normalize NumPy reals before arithmetic and JSON serialization."""
+    if isinstance(value, np.generic):
+        if value.dtype.kind in "iu":  # excludes booleans and timedelta64
+            return int(value)
+        if value.dtype.kind == "f":
+            return float(value)
+    return value
+
+
+def _integer(value, name):
+    value = _native(value)
+    if type(value) is not int:
+        raise ValueError(f"Expected an integer for {name}.")
+    return value
+
+
+def _number(value):
+    value = _native(value)
+    if type(value) not in (int, float) or not -1e8 <= value <= 1e8:
         raise ValueError("Use finite numbers within ±100 million.")
+    return value
+
+
+def numbers(values):
+    """Validate finite bench inputs and return immutable Python scalars."""
+    return tuple(map(_number, values))
+
+
+def _coordinates(x, n):
+    if not isinstance(x, (tuple, list)) or len(x) != n:
+        raise ValueError(f"Expected {n} coordinates.")
+    return numbers(x)
 
 
 def vector(x, n=3):
-    if not isinstance(x, (tuple, list)) or len(x) != n:
-        raise ValueError(f"Expected {n} coordinates.")
-    numbers(x)
-    return np.array(x, float)
+    return np.array(_coordinates(x, n), float)
 
 
 def frame(az, el, roll=0):
     """Columns are local horizontal u, vertical v and face normal n."""
-    a, e, r = np.radians([az, el, roll])
+    a, e, r = np.radians(numbers((az, el, roll)))
     ca, ce, cr = np.cos([a, e, r])
     sa, se, sr = np.sin([a, e, r])
     u = np.array([-sa, ca, 0.0])
@@ -60,18 +107,16 @@ def _common(item):
     if type(item.enabled) is not bool:
         raise ValueError("Use a boolean for enabled.")
     for f in fields(item):
-        if f.name not in (
-            "name",
-            "enabled",
-            "outline",
-            "opening",
-            "center",
-            "start",
-            "end",
-            "outer",
-            "hole",
-        ):
-            numbers([getattr(item, f.name)])
+        if f.name in ("name", "enabled", "outline", "opening"):
+            continue
+        value = getattr(item, f.name)
+        if f.name in ("center", "start", "end"):
+            value = _coordinates(value, 3)
+        elif f.name in ("outer", "hole"):
+            value = _coordinates(value, 2)
+        else:
+            value = _number(value)
+        object.__setattr__(item, f.name, value)
 
 
 @dataclass(frozen=True)
@@ -90,7 +135,7 @@ class Beam:
 
     def __post_init__(self):
         _common(self)
-        if np.linalg.norm(vector(self.end) - vector(self.start)) < 1e-5:
+        if self.length < 1e-5:
             raise ValueError("Beam endpoints must differ.")
         if (
             min(self.waist, self.wavelength_nm) < 1e-6
@@ -106,7 +151,7 @@ class Beam:
 
     @property
     def length(self):
-        return float(np.linalg.norm(vector(self.end) - vector(self.start)))
+        return float(np.linalg.norm(np.asarray(self.end, float) - self.start))
 
     def envelope(self, s):
         zr = math.pi * self.waist**2 / (self.wavelength_nm * 1e-6)
@@ -122,7 +167,7 @@ class Beam:
 def return_leg(beam, shift=(0.0, 6.0, 0.0), extra_path=0.0, name="Return"):
     """Generate an independent antiparallel leg after an ideal lateral translation."""
     delta = vector(shift)
-    numbers([extra_path])
+    extra_path = _number(extra_path)
     if (
         extra_path < 0
         or abs(delta @ (vector(beam.end) - vector(beam.start))) / beam.length > 1e-8
@@ -134,8 +179,8 @@ def return_leg(beam, shift=(0.0, 6.0, 0.0), extra_path=0.0, name="Return"):
     return replace(
         beam,
         name=name,
-        start=(vector(beam.end) + delta).tolist(),
-        end=(vector(beam.start) + delta).tolist(),
+        start=tuple(vector(beam.end) + delta),
+        end=tuple(vector(beam.start) + delta),
         waist_s=beam.waist_s - turn,
         offset=beam.offset + turn * math.tan(beam.pointing_mrad * 0.001),
     )
@@ -157,8 +202,7 @@ class Plate:
 
     def __post_init__(self):
         _common(self)
-        vector(self.center)
-        a, b = vector(self.outer, 2), vector(self.hole, 2)
+        a, b = np.asarray(self.outer, float), np.asarray(self.hole, float)
         if self.outline not in ("ellipse", "box") or self.opening not in (
             "ellipse",
             "box",
@@ -196,7 +240,6 @@ class Disk:
 
     def __post_init__(self):
         _common(self)
-        vector(self.center)
         if self.radius < 0 or (self.radius == 0 and not isinstance(self, Source)):
             raise ValueError(
                 "A receiver needs positive radius. Use zero only for a point source."
@@ -220,6 +263,73 @@ class Source(Disk):
 KINDS = {"beams": Beam, "plates": Plate, "sources": Source, "receivers": Disk}
 
 
+def _tube_inputs(value):
+    """Use the same scalar precision on import and JSON replay. Freeze keep-outs too."""
+    if isinstance(value, dict):
+        return {k: _tube_inputs(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return tuple(map(_tube_inputs, value))
+    return _native(value)
+
+
+@dataclass(frozen=True, init=False)
+class TubeImport:
+    """Historical fixed-layout check. Bench edits never requalify the tube."""
+
+    design: beamtube.Design
+    layout: tuple[tuple[float, float], ...]
+    margins_mm: tuple[float, ...]
+    clearance_ok: bool | None
+
+    def __init__(self, data):
+        if not isinstance(data, dict) or "layout" not in data:
+            raise ValueError("Save the fixed layout in the 0.2 workspace first.")
+        case = beamtube.run_case(_tube_inputs(data))
+        rows = case["result"]["vanes"]
+        layout = tuple((r["z"], r["bore"]) for r in rows)
+        object.__setattr__(self, "design", beamtube.Design(**case["design"]))
+        object.__setattr__(self, "layout", layout)
+        object.__setattr__(self, "margins_mm", tuple(float(r["margin"]) for r in rows))
+        object.__setattr__(self, "clearance_ok", case["result"].get("clearance_ok"))
+
+    @property
+    def status(self):
+        if self.clearance_ok is False:
+            return "failed_reserve"
+        # A small negative margin can fall inside the tube solver's comparison slack.
+        if self.clearance_ok is not True or any(
+            m < self.design.reserve for m in self.margins_mm
+        ):
+            return "inconclusive"
+        return "clear" if self.layout else "no_vanes"
+
+    def source(self):
+        return {"version": 1, "design": asdict(self.design), "layout": self.layout}
+
+    def report(self):
+        return {
+            "status": self.status,
+            "clearance_ok": self.clearance_ok,
+            "reserve_mm": self.design.reserve,
+            "vanes": [
+                {
+                    "z_mm": z,
+                    "bore_mm": a,
+                    "clearance_before_reserve_mm": m,
+                    "margin_after_reserve_mm": m - self.design.reserve,
+                }
+                for (z, a), m in zip(self.layout, self.margins_mm)
+            ],
+            "source": self.source(),
+            "projection": "Tube z maps to bench +X in mm. Recheck edits in the tube solver.",
+            "not_enforced": [
+                "wall", "port_a", "port_b", "pivot_z", "radial_tol", "axial_tol",
+                "decenter", "min_web", "exclude", "spacing", "end_gap", "radius_step",
+                "grid", "max_vanes",
+            ],
+        }
+
+
 @dataclass(frozen=True)
 class Bench:
     beams: tuple = ()
@@ -227,27 +337,23 @@ class Bench:
     sources: tuple = ()
     receivers: tuple = ()
     baffles: tuple = ()
+    tube_import: TubeImport | None = None
 
     def __post_init__(self):
+        if self.tube_import is not None and not isinstance(self.tube_import, TubeImport):
+            raise ValueError("Expected a validated tube import.")
         names = set()
-        for key, cls in KINDS.items():
+        for key, cls in {**KINDS, "baffles": ProfileBaffle}.items():
             items = getattr(self, key)
             if not isinstance(items, (tuple, list)) or len(items) > 100:
                 raise ValueError("Use lists of up to 100 objects per type.")
+            object.__setattr__(self, key, tuple(items))
             for item in items:
                 if type(item) != cls or item.name in names:
                     raise ValueError(
                         "Each component must have a unique name and the right type."
                     )
                 names.add(item.name)
-        if not isinstance(self.baffles, (tuple, list)) or len(self.baffles) > 100:
-            raise ValueError("Use lists of up to 100 objects per type.")
-        for item in self.baffles:
-            if type(item) != ProfileBaffle or item.name in names:
-                raise ValueError(
-                    "Each component must have a unique name and the right type."
-                )
-            names.add(item.name)
 
     def json(self):
         payload = {
@@ -259,9 +365,17 @@ class Bench:
         }
         if self.baffles:
             payload["baffles"] = [b.to_dict() for b in self.baffles]
+        if self.tube_import is not None:
+            # Persist the resolved inputs only. Recheck them on read, including in workers.
+            payload["tube_import"] = self.tube_import.source()
         return json.dumps(payload, indent=2, allow_nan=False) + "\n"
 
+    def save(self, path):
+        with _atomic_text(path) as stream:
+            stream.write(self.json())
+
     def change(self, key, i, obj):
+        i = _integer(i, "index")
         values = list(getattr(self, key))
         if obj is None:
             del values[i]
@@ -286,7 +400,7 @@ def read_scene(data):
         raise ValueError(
             "Unknown format. Open a bench scene or a saved 0.2 tube layout."
         )
-    if set(data) - allowed:
+    if set(data) - allowed - {"tube_import"}:
         raise ValueError(
             "Unknown format. Open a bench scene or a saved 0.2 tube layout."
         )
@@ -306,6 +420,7 @@ def read_scene(data):
                 for k, cls in KINDS.items()
             },
             baffles=baffles,
+            tube_import=TubeImport(data["tube_import"]) if "tube_import" in data else None,
         )
     except TypeError as e:
         raise ValueError(f"Invalid component. {e}") from e
@@ -313,36 +428,33 @@ def read_scene(data):
 
 def from_tube(data):
     """Import fixed 0.2 geometry. The legacy wall visibility model remains separate."""
-    from beamtube import run_case
-
-    if "layout" not in data:
-        raise ValueError("Save the fixed layout in the 0.2 workspace first.")
-    d = run_case(data)["design"]
-    f = math.tan(d["pointing_mrad"] * 0.001)
+    source = TubeImport(data)
+    d = source.design
+    f = math.tan(d.pointing_mrad * 0.001)
     beam = Beam(
         "Tube beam",
         (0, 0, 0),
-        (d["length"], 0, 0),
-        d["waist"],
-        d["waist_z"],
-        d["wavelength_nm"],
-        d["clip_ppm"],
-        d["offset"] + abs(d["pivot_z"]) * f,
-        d["pointing_mrad"],
-        d["reserve"],
+        (d.length, 0, 0),
+        d.waist,
+        d.waist_z,
+        d.wavelength_nm,
+        d.clip_ppm,
+        d.offset + abs(d.pivot_z) * f,
+        d.pointing_mrad,
+        d.reserve,
     )
     plates = tuple(
         Plate(
             f"Vane {i + 1}",
             (z, 0, 0),
             outline="ellipse",
-            outer=(d["radius"],) * 2,
+            outer=(d.radius,) * 2,
             hole=(a, a),
-            thickness=d["thickness"],
+            thickness=d.thickness,
         )
-        for i, (z, a) in enumerate(data["layout"])
+        for i, (z, a) in enumerate(source.layout)
     )
-    return Bench((beam,), plates)
+    return Bench((beam,), plates, tube_import=source)
 
 
 def demo():
@@ -1279,12 +1391,9 @@ def ellipse_signed_distance(uv, size, *, max_iter=64, rtol=1e-13, return_info=Fa
     semi = np.asarray(size, dtype=float)
     if semi.shape != (2,) or not np.all(np.isfinite(semi)) or np.any(semi <= 0.0):
         raise ValueError("Expected two positive finite ellipse semi-axes.")
-    if (
-        type(max_iter) is not int
-        or max_iter < 0
-        or not math.isfinite(rtol)
-        or rtol <= 0.0
-    ):
+    max_iter = _integer(max_iter, "max_iter")
+    rtol = _native(rtol)
+    if max_iter < 0 or type(rtol) not in (int, float) or not 0 < rtol < math.inf:
         raise ValueError("Expected nonnegative integer max_iter and positive finite rtol.")
 
     n = len(pts)
@@ -1867,16 +1976,13 @@ def clearance_report(
     ellipse_max_iter=64,
 ):
     """Certified branch-and-bound clearance analysis with convergence diagnostics."""
-    if not math.isfinite(precision) or precision <= 0:
+    precision = _native(precision)
+    if type(precision) not in (int, float) or not 0 < precision < math.inf:
         raise ValueError("Positive precision required.")
-    if (
-        type(max_depth) is not int
-        or max_depth < 1
-        or type(max_points) is not int
-        or max_points < 1
-        or type(ellipse_max_iter) is not int
-        or ellipse_max_iter < 0
-    ):
+    max_depth = _integer(max_depth, "max_depth")
+    max_points = _integer(max_points, "max_points")
+    ellipse_max_iter = _integer(ellipse_max_iter, "ellipse_max_iter")
+    if max_depth < 1 or max_points < 1 or ellipse_max_iter < 0:
         raise ValueError("Invalid max_depth, max_points or ellipse_max_iter.")
 
     eps = np.finfo(float).eps
@@ -2010,10 +2116,18 @@ def _disk_points(disk, xy):
     )
 
 
+def _sampling(order, seed):
+    order = _integer(order, "order")
+    if not 5 <= order <= 18:
+        raise ValueError("Use 5 to 18 as the base-2 sample exponent.")
+    if seed is not None and not isinstance(seed, (np.random.Generator, np.random.RandomState)):
+        seed = _integer(seed, "seed")
+    return order, seed
+
+
 def illuminate(src, rec, order=12, seed=17):
     """Importance sample uniform source and receiver areas, not emission angles."""
-    if type(order) != int or not 5 <= order <= 18:
-        raise ValueError("Use 5 to 18 as the base-2 sample exponent.")
+    order, seed = _sampling(order, seed)
     # Reject overlapping bounding spheres rather than estimate a singular integral.
     if np.linalg.norm(vector(src.center) - rec.center) <= src.radius + rec.radius:
         raise ValueError(f"Separate the bounding spheres of {src.name} and {rec.name}.")
@@ -2066,10 +2180,28 @@ def _aggregate_margin_status(statuses):
     return "clear"
 
 
+def _clearance_summary(scene, nominal):
+    """Keep the original tube verdict separate from current geometric bounds."""
+    if scene.tube_import is None:
+        return {"clearance_status": nominal}
+    source = scene.tube_import.status
+    overall = nominal
+    if nominal in ("clear", None):
+        if source == "failed_reserve":
+            overall = "tube_reserve_failed"
+        elif source == "inconclusive":
+            overall = "unresolved"
+    return {
+        "clearance_status": overall,
+        "nominal_clearance_status": nominal,
+        "tube_reserve_status": source,
+    }
+
+
 def analyse(scene, order=12, seed=17, draw=0):
     """Pairwise, one-sided transfer and conservative clearance after reserve."""
-    if type(order) is not int or not 5 <= order <= 18:
-        raise ValueError("Use 5 to 18 as the base-2 sample exponent.")
+    order, seed = _sampling(order, seed)
+    draw = _integer(draw, "draw")
     plates = active(scene.plates) + active(scene.baffles)
     checks = []
     for b, p in product(active(scene.beams), plates):
@@ -2132,14 +2264,18 @@ def analyse(scene, order=12, seed=17, draw=0):
                     (a[j].tolist(), end.tolist(), bool(index[j] >= 0))
                 )
         pairs.append(rec_row)
-    return {
+    nominal = _aggregate_status(c["status"] for c in checks) if checks else None
+    result = {
         "checks": checks,
         "pairs": pairs,
         "samples_per_pair": 2**order,
         "seed": seed,
         "min_margin_mm": min((c["margin_mm"] for c in checks), default=None),
-        "clearance_status": _aggregate_status(c["status"] for c in checks) if checks else None,
+        **_clearance_summary(scene, nominal),
     }
+    if scene.tube_import is not None:
+        result["tube_import"] = scene.tube_import.report()
+    return result
 
 
 def variants(plate, compare):
@@ -2177,6 +2313,7 @@ def sweep(
     scene, index, angles, scales=(1.0,), order=12, seed=17, axis="az", compare=False
 ):
     """Rank the selected plate on a finite pose and opening grid for one receiver."""
+    index = _integer(index, "index")
     if not 0 <= index < len(scene.plates) or not scene.plates[index].enabled:
         raise ValueError("Select an enabled baffle.")
     if (
@@ -2187,8 +2324,7 @@ def sweep(
         raise ValueError(
             "A sweep needs a protected beam, sources and exactly one enabled receiver."
         )
-    if type(order) is not int or not 5 <= order <= 18:
-        raise ValueError("Use 5 to 18 as the base-2 sample exponent.")
+    order, seed = _sampling(order, seed)
     if len(active(scene.sources)) * 2**order > 1048576:
         raise ValueError(
             "Lower the sample count or split the source group for this sweep."
@@ -2196,12 +2332,11 @@ def sweep(
     if axis not in ("az", "el", "roll"):
         raise ValueError("Sweep az, el or roll.")
     plate = scene.plates[index]
-    angles, scales = list(angles), list(scales)
-    numbers(angles + scales)
+    angles, scales = numbers(angles), numbers(scales)
     shapes = variants(plate, compare)
     if not 1 <= len(angles) * len(scales) * len(shapes) <= 500 or min(scales) <= 0:
         raise ValueError("Use 1–500 combinations and positive scales.")
-    if plate.opening == "solid" and scales != [1.0]:
+    if plate.opening == "solid" and scales != (1.0,):
         raise ValueError("Use a single scale of 1 for a solid.")
     fixed = replace(scene, plates=scene.plates[:index] + scene.plates[index + 1 :])
     fixed_obstacles = active(fixed.plates) + active(fixed.baffles)
@@ -2237,14 +2372,14 @@ def sweep(
         reports = fixed_reports + [clearance_report(beam, p) for beam in beams]
         margin = min(fixed_margin, min(r.lower_bound_mm for r in reports))
         amount = float(w[np.isinf(first_hit(p, a, b))].sum())
-        status = _aggregate_status(r.status for r in reports)
+        summary = _clearance_summary(scene, _aggregate_status(r.status for r in reports))
         gap_values = [r.gap_mm for r in reports]
         rows.append(
             {
                 **candidate,
                 "margin_mm": margin,
-                "clear": status == "clear",
-                "clearance_status": status,
+                "clear": summary["clearance_status"] == "clear",
+                **summary,
                 "reserved_status": _aggregate_margin_status(r.reserved_status for r in reports),
                 "alignment_status": _aggregate_margin_status(r.alignment_status for r in reports),
                 "gaussian_status": _aggregate_margin_status(r.gaussian_status for r in reports),
@@ -2263,7 +2398,7 @@ def sweep(
 
 
 def write_csv(path, rows):
-    with open(path, "w", encoding="utf-8", newline="") as f:
+    with _atomic_text(path, newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
@@ -2321,7 +2456,7 @@ def main():
             if args.csv:
                 write_csv(args.csv, rows)
         if args.save:
-            args.save.write_text(scene.json(), encoding="utf-8")
+            scene.save(args.save)
         print(json.dumps(result, indent=2, allow_nan=False))
     except (ValueError, TypeError, OSError, OverflowError) as e:
         parser.error(str(e))
