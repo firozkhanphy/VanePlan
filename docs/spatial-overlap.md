@@ -45,9 +45,9 @@ def compare_spatial_overlap(
 
 - **Eligible events:** front-facing terminal `detect` events on `overlap.detector_id` whose path contains at least one `lambertian` scattering event (`scatter_order >= 1`), including subsequent `specular` legs (`L -> diffuse -> specular -> D`). Pure launch and specular paths (`scatter_order == 0`) and back-face absorptions are excluded.
 - **Coordinates:** continuous terminal hit coordinates projected into the detector's own `(U, V)` frame in mm (`local = (point_mm - center_mm) @ [u, v].T`), tested with `hypot(u - u_mm, v - v_mm) <= radius_mm` **before** pixel binning. Pixel count (`Detector.pixels`) and `examples_per_family` never affect the overlap result. No individual hits are stored.
-- **Clipping (never alters the detector):** reports exact geometric relation between the requested disk `R` and the active detector disk `D` (`radius_mm`):
+- **Clipping (never alters the detector):** reports exact geometric relation between the requested disk `R` and the active detector disk `D` (`radius_mm`), using Sterbenz-safe gaps, exact chord sagittae, and a small-angle series for `theta < 0.4 rad` to avoid cancellation near internal and external tangency:
   - `contained` (`d + r <= R_d`, `clipped=False`)
-  - `partial` (`|R_d - r| < d < R_d + r`, `clipped=True`, exact two-disk lens area)
+  - `partial` (`|R_d - r| < d < R_d + r`, `clipped=True`, symmetric two-disk intersection area)
   - `covers_detector` (`d + R_d <= r`, `clipped=True`, `intersection_area_m2 = pi * R_d^2 * 1e-6`)
   - `tangential_external` (`d == R_d + r`, `clipped=True`, `intersection_area_m2 = 0.0`)
   - `disjoint` (`d > R_d + r`, `clipped=True`, `intersection_area_m2 = 0.0`)

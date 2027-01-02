@@ -31,6 +31,7 @@ from optical_trace import (
     trace,
 )
 from optical_trace.example import experiment
+from optical_trace.overlap import _disk_clipping, _disk_intersection_area
 from optical_trace.transport import Event
 
 
@@ -470,6 +471,148 @@ class SpatialOverlapValidation(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 compare_spatial_overlap(a, b, science_detector_id=sci)
+
+    def test_disk_clipping_tangency_stability_and_symmetry(self):
+        from decimal import Decimal, localcontext
+
+        def dec_atan(x: Decimal) -> Decimal:
+            scale = 1
+            while abs(x) > Decimal("0.05"):
+                x = x / (1 + (1 + x * x).sqrt())
+                scale *= 2
+            x2 = x * x
+            term = x
+            total = term
+            k = 1
+            while True:
+                term = -term * x2
+                add = term / (2 * k + 1)
+                if abs(add) < Decimal("1e-80"):
+                    break
+                total += add
+                k += 1
+            return total * scale
+
+        def dec_seg(rho: Decimal, a: Decimal, pi: Decimal) -> Decimal:
+            if a <= 0:
+                return Decimal(0)
+            if a >= 2 * rho:
+                return pi * rho * rho
+            if a > rho:
+                return pi * rho * rho - dec_seg(rho, 2 * rho - a, pi)
+            theta = 4 * dec_atan((a / (2 * rho - a)).sqrt())
+            x2 = theta * theta
+            term = theta
+            s = term
+            k = 1
+            while True:
+                term = -term * x2 / ((2 * k) * (2 * k + 1))
+                if abs(term) < Decimal("1e-80"):
+                    break
+                s += term
+                k += 1
+            return (rho * rho * (theta - s)) / 2
+
+        def dec_inter_mm2(r1: float, r2: float, d: float) -> float:
+            with localcontext() as ctx:
+                ctx.prec = 85
+                pi = 4 * (4 * dec_atan(Decimal(1) / Decimal(5)) - dec_atan(Decimal(1) / Decimal(239)))
+                r = Decimal.from_float(min(r1, r2))
+                big = Decimal.from_float(max(r1, r2))
+                dd = Decimal.from_float(d)
+                if dd + r <= big:
+                    return float(pi * r * r)
+                if dd >= big + r:
+                    return 0.0
+                p1 = big + r - dd
+                p2 = dd - big + r
+                p3 = big - r + dd
+                p4 = big + r + dd
+                a_big = p1 * p2 / (2 * dd)
+                if p1 * p3 <= p2 * p4:
+                    return float(dec_seg(r, p1 * p3 / (2 * dd), pi) + dec_seg(big, a_big, pi))
+                return float(pi * r * r - (dec_seg(r, p2 * p4 / (2 * dd), pi) - dec_seg(big, a_big, pi)))
+
+        det = Detector("D", Frame((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), 10.0)
+
+        # Independent 70-digit chord-integral fixtures reported during PR #20 review.
+        reported = (
+            (0.001, 10.000999, 1.89765389472e-5),
+            (0.01, 10.0099999, 1.89708229239e-8),
+            (0.0001, 10.0000999999, 6.00209959162e-10),
+        )
+        for r_mm, u_mm, ref_cov in reported:
+            with self.subTest(fixture=(r_mm, u_mm)):
+                clip = _disk_clipping(det, SpatialOverlap("D", u_mm, 0.0, r_mm))
+                self.assertTrue(clip["clipped"])
+                self.assertEqual(clip["status"], "partial")
+                self.assertGreaterEqual(clip["intersection_area_m2"], 0.0)
+                self.assertLessEqual(clip["intersection_area_m2"], clip["region_area_m2"])
+                self.assertGreaterEqual(clip["coverage_fraction"], 0.0)
+                self.assertLessEqual(clip["coverage_fraction"], 1.0)
+                # Tighter than the 1e-10 acceptance target (matches to ~1e-12 rel vs rounded ref).
+                self.assertAlmostEqual(clip["coverage_fraction"], ref_cov, delta=1e-11)
+                self.assertLess(abs(clip["coverage_fraction"] - ref_cov) / ref_cov, 1e-11)
+                # Match exact binary64 85-digit Decimal oracle to near machine epsilon.
+                oracle_cov = dec_inter_mm2(10.0, r_mm, u_mm) / (math.pi * r_mm * r_mm)
+                self.assertLess(abs(clip["coverage_fraction"] - oracle_cov) / oracle_cov, 1e-14)
+                # Exact symmetry under exchanging radii.
+                self.assertEqual(
+                    _disk_intersection_area(10.0, r_mm, u_mm),
+                    _disk_intersection_area(r_mm, 10.0, u_mm),
+                )
+
+        # Partial, near-internal tangency, near-equal radii, 1-ULP tangency, and covers_detector.
+        partial_cases = (
+            (10.0, 5.0, 8.0),
+            (10.0, 3.0, 9.5),
+            (10.0, 0.001, 9.999001),
+            (10.0, 0.0001, 9.9999000001),
+            (10.0, 10.0 - 1e-6, 2e-6),
+            (10.0, 10.0, 1e-12),
+            (10.0, 10.0, math.nextafter(20.0, 0.0)),
+            (10.0, 1e-4, math.nextafter(10.0 + 1e-4, 0.0)),
+            (10.0, 1e-10, math.nextafter(10.0 - 1e-10, math.inf)),
+            (10.0, 100.0, 110.0 - 1e-6),
+            (10.0, 100.0, 90.0 + 1e-6),
+            (10.0, 10.0, 19.9001),  # just below theta = 0.4 crossover
+            (10.0, 10.0, 19.8999),  # near theta = 0.4 crossover
+        )
+        for r1, r2, d in partial_cases:
+            with self.subTest(pair=(r1, r2, d)):
+                val = _disk_intersection_area(r1, r2, d)
+                swapped = _disk_intersection_area(r2, r1, d)
+                self.assertEqual(val, swapped)
+                a_min = math.pi * min(r1, r2) ** 2
+                self.assertGreaterEqual(val, 0.0)
+                self.assertLessEqual(val, a_min)
+                ref = dec_inter_mm2(r1, r2, d)
+                self.assertLess(abs(val - ref) / ref, 1e-14)
+
+        # Concentric and exact-tangency status checks (with Sterbenz-safe zero overhang).
+        for ov, exp_clipped, exp_status, exp_cov, exp_overhang in (
+            (SpatialOverlap("D", 0.0, 0.0, 5.0), False, "contained", 1.0, 0.0),
+            (SpatialOverlap("D", 0.0, 0.0, 10.0), False, "contained", 1.0, 0.0),
+            (SpatialOverlap("D", 0.0, 0.0, 15.0), True, "covers_detector", 100.0 / 225.0, 5.0),
+            (SpatialOverlap("D", 10.0 - 2**-10, 0.0, 2**-10), False, "contained", 1.0, 0.0),
+            (SpatialOverlap("D", 5.0, 0.0, 5.0), False, "contained", 1.0, 0.0),
+            (SpatialOverlap("D", 15.0, 0.0, 5.0), True, "tangential_external", 0.0, 10.0),
+        ):
+            clip = _disk_clipping(det, ov)
+            self.assertEqual(clip["clipped"], exp_clipped)
+            self.assertEqual(clip["status"], exp_status)
+            self.assertAlmostEqual(clip["coverage_fraction"], exp_cov, places=14)
+            self.assertAlmostEqual(clip["overhang_mm"], exp_overhang, places=14)
+
+        # Decimal-rounded binary64 inputs (9.999 + 0.001 - 10.0 = +5.542441505745899e-16 mm).
+        dec_clip = _disk_clipping(det, SpatialOverlap("D", 9.999, 0.0, 0.001))
+        self.assertTrue(dec_clip["clipped"])
+        self.assertEqual(dec_clip["status"], "partial")
+        self.assertAlmostEqual(dec_clip["overhang_mm"], 5.542441505745899e-16, places=24)
+        self.assertLessEqual(dec_clip["coverage_fraction"], 1.0)
+        self.assertGreaterEqual(dec_clip["coverage_fraction"], 0.0)
+        oracle_dec = dec_inter_mm2(10.0, 0.001, 9.999) / (math.pi * 0.001 * 0.001)
+        self.assertLess(abs(dec_clip["coverage_fraction"] - oracle_dec) / oracle_dec, 1e-14)
 
 
 if __name__ == "__main__":

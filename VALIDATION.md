@@ -248,6 +248,14 @@ Values show the mean and one standard error across scrambles. The two 3 mm estim
 
 In every case `D1` unscattered loss was `0 W` and `inside + outside == total_scattered` per replicate. At `r = 3 mm` and `5 mm` forward Monte Carlo hit counts fell below 100 and triggered `weak_baseline_overlap`; `r = 10 mm` (318/332 hits) did not. In the coaxial ranking-reversal fixture (`order=12, replicates=4, chief`, mask `r = 3 mm`), central disk A gave `10.9863 mW` inside / `428.4058 mW` total while annular stop B gave `82.5806 mW` inside / `112.1826 mW` total. Automated tests also cover rim inclusion, rotated/offset frames, same-pixel splitting (`pixels=1`), pixel/example invariance, all five clipping states, post-scatter specular inclusion (`L -> diffuse -> specular -> D`), science-beam blocking, absent vs. moved-clear zero difference, truncation/single-replicate/zero-hit flags, strict comparison rejection, and JSON save/replay.
 
+Near-tangency clipping stability (`R_det = 10 mm`, center `(u, 0)` mm; Sterbenz-safe gaps, chord sagittae, and `theta < 0.4 rad` series in `_disk_clipping()`):
+
+| Fixture | Old coverage (`737fa46`) | Corrected coverage | Ref coverage (70-digit chord) | Abs error vs ref |
+| --- | ---: | ---: | ---: | ---: |
+| `r = 0.001, u = 10.000999` | `-7.427758e-4` | `1.897653894716948e-5` | `1.89765389472e-5` | `3.05e-17` |
+| `r = 0.01, u = 10.0099999` | `-4.416203e-6` | `1.897082292387855e-8` | `1.89708229239e-8` | `2.15e-20` |
+| `r = 0.0001, u = 10.0000999999` | `2.416288` | `6.002099591617129e-10` | `6.00209959162e-10` | `2.87e-22` |
+
 ## V5 · Future physics and CAD gates
 
 These are proposed acceptance problems. The v0.3.0 bench cannot execute them.

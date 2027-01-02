@@ -99,41 +99,106 @@ class SpatialOverlap:
         )
 
 
+def _circular_segment_area(radius: float, sagitta: float) -> float:
+    """Area of a circular segment of given radius and sagitta (height), avoiding cancellation."""
+    if sagitta <= 0.0:
+        return 0.0
+    two_r = 2.0 * radius
+    if sagitta >= two_r:
+        return math.pi * radius * radius
+    if sagitta > radius:
+        return math.pi * radius * radius - _circular_segment_area(radius, two_r - sagitta)
+    # sin(theta / 4) = sqrt(sagitta / (2 * radius)) preserves full precision for tiny segments.
+    s = math.sqrt(sagitta / two_r)
+    theta = 4.0 * math.asin(min(1.0, s))
+    if theta < 0.4:
+        t = theta * theta
+        # theta - sin(theta) series through theta^13 / 13! (relative remainder < 1e-16 at 0.4 rad).
+        diff = (theta * t) * (
+            1.0 / 6.0
+            - t
+            * (
+                1.0 / 120.0
+                - t
+                * (
+                    1.0 / 5040.0
+                    - t * (1.0 / 362880.0 - t * (1.0 / 39916800.0 - t / 6227020800.0))
+                )
+            )
+        )
+    else:
+        diff = theta - math.sin(theta)
+    return 0.5 * radius * radius * diff
+
+
+def _disk_gaps(r_small: float, r_big: float, d: float) -> tuple[float, float]:
+    """Return Sterbenz-safe (external_gap, internal_gap) for sorted radii r_small <= r_big.
+
+    external_gap = (r_big + r_small) - d  (<= 0 means disjoint or externally tangent).
+    internal_gap = d - (r_big - r_small)  (<= 0 means smaller disk is contained in larger).
+    """
+    if d >= 0.5 * r_big:
+        return (r_big - d) + r_small, (d - r_big) + r_small
+    return r_big - (d - r_small), d - (r_big - r_small)
+
+
+def _disk_intersection_area(r1: float, r2: float, d: float) -> float:
+    """Symmetric, cancellation-resistant intersection area of two disks of radii r1, r2 at distance d."""
+    r, big = (r1, r2) if r1 <= r2 else (r2, r1)
+    p1, p2 = _disk_gaps(r, big, d)
+    if p2 <= 0.0:
+        return math.pi * r * r
+    if p1 <= 0.0:
+        return 0.0
+    p3 = (big - r) + d
+    p4 = (big + r) + d
+    # Exact chord sagittae: a_big = p1*p2/(2d), a_r = p1*p3/(2d), 2r - a_r = p2*p4/(2d).
+    half_inv_d = 0.5 / d
+    a_big = p1 * (p2 * half_inv_d)
+    if p1 / p2 <= p4 / p3:
+        # Chord sits on or toward the exterior of the small disk's center: sum two small segments.
+        a_r = p1 * (p3 * half_inv_d)
+        return _circular_segment_area(r, a_r) + _circular_segment_area(big, a_big)
+    # Near internal tangency: subtract the small exterior lune from the small disk area.
+    a_r_out = p2 * (p4 * half_inv_d)
+    return math.pi * r * r - (
+        _circular_segment_area(r, a_r_out) - _circular_segment_area(big, a_big)
+    )
+
+
 def _disk_clipping(detector: Detector, region: SpatialOverlap) -> dict[str, Any]:
     r_det = float(detector.radius_mm)
     r_reg = float(region.radius_mm)
     d = math.hypot(region.u_mm, region.v_mm)
     area_det_mm2 = math.pi * r_det * r_det
     area_reg_mm2 = math.pi * r_reg * r_reg
-    overhang_mm = max(0.0, d + r_reg - r_det)
+    raw_overhang = (d - r_det) + r_reg if d >= 0.5 * r_det else (d + r_reg) - r_det
+    overhang_mm = max(0.0, raw_overhang)
 
-    if d + r_reg <= r_det:
-        clipped = False
-        status = "contained"
-        inter_mm2 = area_reg_mm2
-    elif d > r_det + r_reg:
+    r_small, r_big = (r_reg, r_det) if r_reg <= r_det else (r_det, r_reg)
+    ext_gap, int_gap = _disk_gaps(r_small, r_big, d)
+
+    if int_gap <= 0.0:
+        if r_reg <= r_det:
+            clipped = False
+            status = "contained"
+            inter_mm2 = area_reg_mm2
+        else:
+            clipped = True
+            status = "covers_detector"
+            inter_mm2 = area_det_mm2
+    elif ext_gap < 0.0:
         clipped = True
         status = "disjoint"
         inter_mm2 = 0.0
-    elif d == r_det + r_reg:
+    elif ext_gap == 0.0:
         clipped = True
         status = "tangential_external"
         inter_mm2 = 0.0
-    elif d + r_det <= r_reg:
-        clipped = True
-        status = "covers_detector"
-        inter_mm2 = area_det_mm2
     else:
         clipped = True
         status = "partial"
-        c1 = min(1.0, max(-1.0, (d * d + r_reg * r_reg - r_det * r_det) / (2.0 * d * r_reg)))
-        c2 = min(1.0, max(-1.0, (d * d + r_det * r_det - r_reg * r_reg) / (2.0 * d * r_det)))
-        disc = (-d + r_reg + r_det) * (d + r_reg - r_det) * (d - r_reg + r_det) * (d + r_reg + r_det)
-        inter_mm2 = (
-            r_reg * r_reg * math.acos(c1)
-            + r_det * r_det * math.acos(c2)
-            - 0.5 * math.sqrt(max(0.0, disc))
-        )
+        inter_mm2 = _disk_intersection_area(r_reg, r_det, d)
 
     return {
         "clipped": clipped,
