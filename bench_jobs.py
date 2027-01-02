@@ -2,7 +2,7 @@
 
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import monotonic
 
@@ -281,7 +281,24 @@ class Activity(QWidget):
 class TraceJob:
     scene: str
     settings: optical.Settings
+    overlap: optical.SpatialOverlap | None = None
+    science_detector_id: str | None = None
     title = "Optical trace"
+
+    def matches(self, report):
+        if report["scene"] != json.loads(self.scene) or report["settings"] != asdict(
+            self.settings
+        ):
+            return False
+        if self.overlap is None:
+            return "spatial_overlap" not in report
+        measurement = report.get("spatial_overlap", {})
+        return (
+            measurement.get("schema") == optical.OVERLAP_SCHEMA
+            and measurement.get("region") == self.overlap.to_dict()
+            and self.science_detector_id in report["detectors"]
+            and report.get("baffle_illumination_config") == asdict(optical.BaffleDiagnostics())
+        )
 
 
 @dataclass(frozen=True)
@@ -311,6 +328,8 @@ PROJECT_FORMAT = "vaneplan.desktop-trace/1"
 class TraceProject:
     parts: tuple[Part, ...] = ()
     settings: optical.Settings = optical.Settings()
+    overlap: optical.SpatialOverlap | None = field(default=None, kw_only=True)
+    science_detector_id: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if len({p.id for p in self.parts}) != len(self.parts):
@@ -319,6 +338,18 @@ class TraceProject:
             raise ValueError("Give each component a different name.")
         if sum(isinstance(p.optic, optical.Laser) for p in self.parts) > 1:
             raise ValueError("Optical trace supports a single laser.")
+        if self.overlap is not None or self.science_detector_id is not None:
+            detectors = {p.id for p in self.parts if isinstance(p.optic, optical.Detector)}
+            if (
+                not isinstance(self.overlap, optical.SpatialOverlap)
+                or self.overlap.detector_id not in detectors
+            ):
+                raise ValueError("Choose a receiving detector for the footprint.")
+            if (
+                not isinstance(self.science_detector_id, str)
+                or self.science_detector_id not in detectors
+            ):
+                raise ValueError("Choose a science detector for unscattered throughput.")
         for part in self.parts:
             if not isinstance(part.name, str) or not part.name.strip() or len(part.name) > 80:
                 raise ValueError("Use component names of 1 to 80 characters.")
@@ -366,7 +397,12 @@ class TraceProject:
         if scene["laser"] is None:
             raise ValueError("Add a TEM₀₀ laser before tracing.")
         optical.scene_from_snapshot(scene)
-        return TraceJob(json.dumps(scene, allow_nan=False), self.settings)
+        return TraceJob(
+            json.dumps(scene, allow_nan=False),
+            self.settings,
+            self.overlap,
+            self.science_detector_id,
+        )
 
     def document(self):
         scene = self.inputs()
@@ -375,6 +411,10 @@ class TraceProject:
             settings=asdict(self.settings),
             components=[dict(id=p.id, name=p.name) for p in self.parts],
         )
+        if self.overlap:
+            doc.update(
+                overlap=self.overlap.to_dict(), science_detector_id=self.science_detector_id
+            )
         for entry, part in zip(doc["components"], self.parts):
             if part.baffle_kind:
                 entry["baffle_kind"] = part.baffle_kind
@@ -402,10 +442,26 @@ class TraceProject:
             raise ValueError("Unsupported optical project version.")
         project = data.get("format") == PROJECT_FORMAT
         draft = project and "draft_surfaces" in data
+        overlap = None
         if project:
             expected = {"format", "settings", "components", "draft_surfaces" if draft else "scene"}
+            if "overlap" in data:
+                expected.update(("overlap", "science_detector_id"))
+                overlap = optical.SpatialOverlap.from_dict(data["overlap"])
             if set(data) != expected:
                 raise ValueError("Unknown or missing project fields.")
+        elif "spatial_overlap" in data:
+            measurement = data["spatial_overlap"]
+            if (
+                not isinstance(measurement, dict)
+                or measurement.get("schema") != optical.OVERLAP_SCHEMA
+            ):
+                raise ValueError("Unsupported spatial overlap report.")
+            overlap = optical.SpatialOverlap.from_dict(measurement.get("region"))
+            if "science_detector_id" not in data:
+                raise ValueError(
+                    "This report needs a science_detector_id. Open its scene to set up a new measurement."
+                )
         if draft:
             # The public decoder requires one laser. A validation-only sentinel is
             # discarded immediately and never enters a project, job or saved file.
@@ -446,4 +502,6 @@ class TraceProject:
                 raise ValueError("Project component list does not match the scene.")
         else:
             parts = tuple(Part(key, obj) for key, obj in objects.items())
-        return cls(parts, settings)
+        return cls(
+            parts, settings, overlap=overlap, science_detector_id=data.get("science_detector_id")
+        )

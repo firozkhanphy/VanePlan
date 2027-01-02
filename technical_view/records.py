@@ -34,7 +34,10 @@ class StopTrial(TraceProject):
 
     def job(self):
         return TraceProject(
-            tuple(p for p in self.parts if p.id not in self.excluded), self.settings
+            tuple(p for p in self.parts if p.id not in self.excluded),
+            self.settings,
+            overlap=self.overlap,
+            science_detector_id=self.science_detector_id,
         ).job()
 
 

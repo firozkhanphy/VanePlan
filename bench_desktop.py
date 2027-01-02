@@ -3,7 +3,7 @@
 import json
 import math
 import sys
-from dataclasses import asdict, fields, replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -1793,6 +1793,13 @@ class TraceWindow(QMainWindow):
             self.saved = self.project
             self.update_title()
 
+    def run_snapshot(self):
+        # The science channel is a study choice. Keep the worker report itself unchanged.
+        snapshot = dict(self.result)
+        if self.project.overlap:
+            snapshot["science_detector_id"] = self.project.science_detector_id
+        return snapshot
+
     def export(self):
         if not self.result:
             return
@@ -1800,9 +1807,13 @@ class TraceWindow(QMainWindow):
             self, "Export exact trace report", "trace-result.json", "JSON (*.json)"
         )
         if path and self.result:
-            report = dict(self.result)
+            report = self.run_snapshot()
             if self.reference:
                 report["baseline"] = json.loads(self.reference)
+            if self.overlap_comparison:
+                report["spatial_overlap_comparison"] = self.overlap_comparison
+            elif self.overlap_issue:
+                report["spatial_overlap_issue"] = self.overlap_issue
             if self.write(path, report):
                 self.statusBar().showMessage("Trace snapshot and complete result exported.")
 
@@ -2033,6 +2044,10 @@ class TraceWindow(QMainWindow):
                 )
 
     def delete(self):
+        region = self.project.overlap
+        if region and self.selection in (region.detector_id, self.project.science_detector_id):
+            self.warn("Change or disable the footprint before deleting a measurement detector.")
+            return
         parts = tuple(p for p in self.project.parts if p.id != self.selection)
         self.commit(replace(self.project, parts=parts), parts[-1].id if parts else None)
 
@@ -2048,6 +2063,8 @@ class TraceWindow(QMainWindow):
             self.jobs.cancel()
         self.activity.finish()
         self.result = self.submitted = self.retry_job = None
+        self.overlap_comparison = None
+        self.overlap_issue = ""
         self.results.run = self.results.baseline = None
         self.results.families = []
         self.results.hide()
@@ -2105,15 +2122,17 @@ class TraceWindow(QMainWindow):
     def completed(self, job, report):
         if job != self.submitted or self.inspector.pending or job != self.project.job():
             return
-        if report["scene"] != json.loads(job.scene) or report["settings"] != asdict(job.settings):
+        if not job.matches(report):
             self.failed(job, "The solver returned mismatched inputs.")
             return
         self.submitted = None
         self.activity.finish()
         self.run_button.setEnabled(True)
         self.result = report
-        baseline = json.loads(self.reference) if self.reference else None
+        baseline = self.matched_baseline()
         self.results.show_run(report, {p.id: p.name for p in self.project.parts}, baseline)
+        if self.reference:
+            self.results.pin.setText("Replace baseline")
         self.middle.setSizes([max(265, self.middle.height() - 211), 211])
         self.side.setTabEnabled(1, bool(report["detectors"]))
         if report["detectors"]:
@@ -2183,11 +2202,29 @@ class TraceWindow(QMainWindow):
                 self.results.tabs.setCurrentIndex(1)
             self.results.render()
 
+    def matched_baseline(self):
+        """Gate every comparison view, including the whole-detector tables."""
+        baseline = json.loads(self.reference) if self.reference else None
+        self.overlap_comparison = None
+        self.overlap_issue = ""
+        if baseline and (self.project.overlap or "spatial_overlap" in baseline):
+            if baseline.get("science_detector_id") != self.project.science_detector_id:
+                self.overlap_issue = "Footprint mode or science detector changed."
+                return None
+            try:
+                self.overlap_comparison = optical.compare_spatial_overlap(
+                    baseline, self.result, science_detector_id=self.project.science_detector_id
+                )
+            except ValueError as exc:
+                self.overlap_issue = str(exc)
+                return None
+        return baseline
+
     def capture(self):
         if self.result:
-            self.reference = json.dumps(self.result, allow_nan=False)
+            self.reference = json.dumps(self.run_snapshot(), allow_nan=False)
             self.reference_id = self.result["scene_sha256"][:9]
-            self.results.baseline = json.loads(self.reference)
+            self.results.baseline = self.matched_baseline()
             self.results.pin.setText("Replace baseline")
             self.results.tabs.setCurrentIndex(2)
             self.results.render()

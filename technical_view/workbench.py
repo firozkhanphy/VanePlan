@@ -368,8 +368,14 @@ class Workbench(TraceWindow):
         # Do not destroy a tree item while Qt is dispatching its check event.
         self.remember()
         omitted = self.view.excluded.symmetric_difference([uid])
-        args = self.project.parts, self.project.settings
-        self.project = StopTrial(*args, omitted) if omitted else TraceProject(*args)
+        project = self.project
+        inputs = dict(
+            parts=project.parts,
+            settings=project.settings,
+            overlap=project.overlap,
+            science_detector_id=project.science_detector_id,
+        )
+        self.project = StopTrial(**inputs, excluded=omitted) if omitted else TraceProject(**inputs)
         self.view.excluded = omitted
         self.view.parts = self.project.parts
         self.invalidate()
