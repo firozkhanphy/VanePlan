@@ -249,6 +249,36 @@ class CoherentReturnV5(unittest.TestCase):
         self.assertEqual(re["delta_power_w"], 0.0)
         self.assertIn("No scattered return", " ".join(re["diagnostics"]))
 
+        # Strong-return polygon-inequality minimum: c_k > a0 + sum(other_amps) gives nonzero floor.
+        lam = DEFAULT_WAVELENGTH_M
+        strong = ScatteredReturn("Strong", amplitude_ratio=3.0, static_phase_rad=0.0)
+        weak = ScatteredReturn("Weak", amplitude_ratio=0.5, static_phase_rad=0.0)
+        res_strong = evaluate_coherent_return(1.0, lam, (strong, weak), (0.0, 0.0))
+        self.assertAlmostEqual(
+            res_strong["bounds"]["coherent_min_power_w"], (3.0 - (1.0 + 0.5)) ** 2, delta=1e-15
+        )
+        # Triangle-closed amplitudes can still cancel completely to zero.
+        tri_a = ScatteredReturn("T1", amplitude_ratio=0.7, static_phase_rad=0.0)
+        tri_b = ScatteredReturn("T2", amplitude_ratio=0.6, static_phase_rad=0.0)
+        res_tri = evaluate_coherent_return(1.0, lam, (tri_a, tri_b), (0.0, 0.0))
+        self.assertEqual(res_tri["bounds"]["coherent_min_power_w"], 0.0)
+
+        # Signed and zero optical_path_multiplier contract: negative reverses sign, zero is stationary.
+        ret_pos = ScatteredReturn("Pos", amplitude_ratio=1e-6, static_phase_rad=0.5 * math.pi, optical_path_multiplier=2.0)
+        ret_neg = ScatteredReturn("Neg", amplitude_ratio=1e-6, static_phase_rad=0.5 * math.pi, optical_path_multiplier=-2.0)
+        ret_zero = ScatteredReturn("Zero", amplitude_ratio=1e-6, static_phase_rad=0.5 * math.pi, optical_path_multiplier=0.0)
+        r_pos = evaluate_coherent_return(1.0, lam, (ret_pos,), (1e-12,))
+        r_neg = evaluate_coherent_return(1.0, lam, (ret_neg,), (1e-12,))
+        r_zero = evaluate_coherent_return(1.0, lam, (ret_zero,), (1e-12,))
+        self.assertAlmostEqual(
+            r_neg["fractional_power_change"], -r_pos["fractional_power_change"], delta=1e-22
+        )
+        self.assertAlmostEqual(
+            r_neg["linear_sensitivity_per_m"][0], -r_pos["linear_sensitivity_per_m"][0], delta=1e-12
+        )
+        self.assertEqual(r_zero["fractional_power_change"], 0.0)
+        self.assertEqual(r_zero["linear_sensitivity_per_m"], [0.0])
+
         # Invalid inputs must fail loudly.
         for bad in (
             lambda: ScatteredReturn("Bad"),
@@ -266,6 +296,8 @@ class CoherentReturnV5(unittest.TestCase):
             lambda: evaluate_coherent_return(1.0, DEFAULT_WAVELENGTH_M, (z_ret,), (1e-12, 2e-12)),
             lambda: linearized_readout_asd([1.0, 1.0], [[1e-30, 1e-31], [0.0, 1e-30]]),
             lambda: linearized_readout_asd([1.0], [[-1.0]]),
+            # Indefinite Hermitian S whose projection H S H^dagger = 3e-24 > 0 must still be rejected.
+            lambda: linearized_readout_asd([2.0, 1.0], [[1e-24, 0.0], [0.0, -1e-24]]),
             lambda: linearized_readout_asd([1.0], [[1.0]], spectrum_convention="bad"),
         ):
             with self.assertRaises(ValueError):

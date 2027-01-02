@@ -7,7 +7,7 @@
 Aligned with [`ARCHITECTURE.md`](../ARCHITECTURE.md#fields-phase-and-noise):
 
 - **Time convention:** `Re(E exp(-i * omega * t))`
-- **Propagation phase:** `+2 * pi * delta_opl_m / wavelength_m`, where `delta_opl_m = optical_path_multiplier * refractive_index * displacement_m` (default `optical_path_multiplier = 2.0`, `refractive_index = 1.0` gives `Delta_phi = 4 * pi * x / lambda_0` for a normal-incidence retro-return in vacuum).
+- **Propagation phase:** `+2 * pi * delta_opl_m / wavelength_m`, where `delta_opl_m = optical_path_multiplier * refractive_index * displacement_m` (default `optical_path_multiplier = 2.0`, `refractive_index = 1.0` gives `Delta_phi = 4 * pi * x / lambda_0` for a normal-incidence retro-return in vacuum). `optical_path_multiplier` is signed: positive values lengthen OPL with `+x`, negative values reverse the displacement sign convention, and `0.0` marks a stationary surface insensitive to `x`.
 - **Phase reference:** carrier modal coefficient `a_0 = sqrt(carrier_power_w)` in `sqrt(W)` at phase `0 rad`.
 - **Units:** strictly SI on all APIs and JSON fields (`wavelength_m`, `displacement_m`, `common_opl_m` in m; power in W; phase in rad; sensitivity in `W/m` or `1/m`; PSD in `m^2/Hz`; ASD in `m/sqrt(Hz)`). Convert legacy mm/nm/pm values explicitly at call boundaries.
 
@@ -25,8 +25,8 @@ Delta_P(x)  = sum_k 2 * a_0 * c_k * cos_diff(phi_{0,k}^eff, Delta_phi_k)
 where `cos_diff(alpha, delta) = -2 * cos(alpha) * sin^2(delta / 2) - sin(alpha) * sin(delta)` avoids subtracting nearly equal totals even at picometer motion. Static `common_opl_m` is reduced modulo `wavelength_m` separately in 60-digit `Decimal` arithmetic before adding unwrapped motion phase.
 
 - **Exact small-signal sensitivity:** `dP / dx_k|_{x=0} = -2 * g_k * Im(A_{tot,0}^* * a_{k,0})`, divided by `P_0` for fractional `1/m` (`null` when `P_0 == 0`).
-- **Bounds:** incoherent power `P_0 + sum_k c_k^2`, coherent envelope `[max(0, a_0 - sum_k c_k)^2, (a_0 + sum_k c_k)^2]`, peak carrier beat `2 * sum_k c_k / a_0`, and independent uniform-static-phase RMS fluctuation `sqrt(2 * sum_k eps_k^2)`.
-- **Linearized multi-mover spectrum:** `S_yy = H S_xx H^dagger` (`linearized_readout_asd`), checking Hermitian symmetry relative to matrix scale and returning `null` for equivalent displacement ASD at singular transfer frequencies.
+- **Bounds:** incoherent power `P_0 + sum_k c_k^2`, coherent envelope `[max(0, m_max - sum_{j != j_max} m_j)^2, (a_0 + sum_k c_k)^2]` across `{m_j} = {a_0, c_1, ..., c_K}`, peak carrier beat `2 * sum_k c_k / a_0`, and independent uniform-static-phase RMS fluctuation `sqrt(2 * sum_k eps_k^2)`.
+- **Linearized multi-mover spectrum:** `S_yy = H S_xx H^dagger` (`linearized_readout_asd`), checking Hermitian symmetry and full positive semidefiniteness of `0.5 * (S + S^dagger)` relative to matrix scale, and returning `null` for equivalent displacement ASD at singular transfer frequencies.
 
 ## Usage
 

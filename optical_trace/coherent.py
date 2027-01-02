@@ -91,7 +91,10 @@ class ScatteredReturn:
     ``mode_overlap`` is the complex modal overlap integral eta = integral(u^dagger * v) dA
     with |eta| <= 1, where |eta|^2 is the coupled power fraction and arg(eta) adds to phase.
     ``optical_path_multiplier`` defaults to 2.0 for a normal-incidence retro-return
-    (Delta_OPL = 2 * n * x, Delta_phi = 4 * pi * n * x / lambda_0).
+    (Delta_OPL = 2 * n * x, Delta_phi = 4 * pi * n * x / lambda_0). Signed values are
+    intentionally supported: positive values lengthen OPL for positive displacement ``x``,
+    negative values reverse the displacement sign convention, and ``0.0`` represents a
+    stationary surface insensitive to ``x``.
     """
 
     id: str
@@ -263,7 +266,11 @@ def evaluate_coherent_return(
     sum_c2 = sum(c * c for c in amps)
     incoherent_power_w = p0 + sum_c2
     coherent_max_power_w = (a0 + sum_c) ** 2
-    diff_min = max(0.0, a0 - sum_c)
+    all_amps = [a0, *amps]
+    max_idx = max(range(len(all_amps)), key=all_amps.__getitem__)
+    max_amp = all_amps[max_idx]
+    other_sum = sum(val for idx, val in enumerate(all_amps) if idx != max_idx)
+    diff_min = max(0.0, max_amp - other_sum)
     coherent_min_power_w = diff_min * diff_min
     carrier_beat_peak_frac = None if p0 == 0.0 else (2.0 * sum_c / a0)
     random_phase_rms_frac = (
@@ -473,6 +480,12 @@ def linearized_readout_asd(
     s_scale = float(np.max(np.abs(s_arr))) if s_arr.size else 0.0
     if s_scale > 0.0 and herm_err > 1e-10 * s_scale:
         raise ValueError("displacement_csd_m2_hz must be Hermitian.")
+    if n_k:
+        s_herm = 0.5 * (s_arr + np.swapaxes(np.conj(s_arr), 1, 2))
+        eigvals = np.linalg.eigvalsh(s_herm)
+        psd_tol = 1e-12 * s_scale
+        if np.any(eigvals < -psd_tol):
+            raise ValueError("displacement_csd_m2_hz must be positive semidefinite.")
 
     syy_c = np.einsum("fi,fij,fj->f", h_arr, s_arr, np.conj(h_arr))
     syy = np.real(syy_c)
