@@ -656,7 +656,13 @@ class _AbsorberAccumulator:
 
         pts_w = terminal.points
         pts_loc = (pts_w - self.center) @ self.axes
-        incoming = path[-2].outgoing[np.searchsorted(path[-2].samples, samples)]
+        prev_samples = path[-2].samples
+        if prev_samples.size > 1 and np.any(prev_samples[1:] <= prev_samples[:-1]):
+            raise AssertionError("Parent event samples must be strictly ascending for searchsorted.")
+        pos = np.searchsorted(prev_samples, samples)
+        if np.any(pos >= prev_samples.size) or not np.array_equal(prev_samples[pos], samples):
+            raise AssertionError("Terminal samples do not match parent event samples.")
+        incoming = path[-2].outgoing[pos]
         prefix = f"{replicate}"
 
         # Group indices by destination region key so each branch is accounted for exactly once.
