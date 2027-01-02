@@ -12,6 +12,12 @@ import scipy
 import baffle_profile
 import bench
 
+from .illumination import (
+    ILLUMINATION_SCHEMA,
+    BaffleDiagnostics,
+    IlluminationTracker,
+    resolve_diagnostics_config,
+)
 from .model import MODEL, Absorber, Detector, Face, Frame, Laser, Mirror, Scene, Settings
 from .result import Ledger
 from .transport import propagate
@@ -77,16 +83,22 @@ def _revision():
     # Fingerprint the actual solver, including installed copies without a Git checkout.
     files = [
         Path(__file__).with_name(f)
-        for f in ("__init__.py", "model.py", "transport.py", "result.py")
+        for f in ("__init__.py", "model.py", "transport.py", "result.py", "illumination.py")
     ]
     files.extend((Path(bench.__file__), Path(baffle_profile.__file__)))
     return _digest({f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files})
 
 
-def trace(scene: Scene, settings: Settings = Settings()) -> dict:
+def trace(
+    scene: Scene,
+    settings: Settings = Settings(),
+    *,
+    baffle_diagnostics: bool | BaffleDiagnostics | None = False,
+) -> dict:
     """Return a JSON-ready optical trace. One physical cosine child per first diffuse split."""
     if not isinstance(scene, Scene) or not isinstance(settings, Settings):
         raise TypeError("Expected optical_trace.Scene and optical_trace.Settings")
+    diag_cfg = resolve_diagnostics_config(baffle_diagnostics)
     snapshot = dict(
         model=MODEL,
         laser=asdict(scene.laser),
@@ -98,9 +110,23 @@ def trace(scene: Scene, settings: Settings = Settings()) -> dict:
         for child in np.random.SeedSequence(settings.seed).spawn(settings.replicates)
     ]
     ledger = Ledger(scene, settings)
+    tracker = (
+        IlluminationTracker(scene, settings, snapshot, diag_cfg)
+        if diag_cfg is not None
+        else None
+    )
     for i, seed in enumerate(seeds):
-        propagate(scene, settings, seed, lambda path: ledger.record(i, path))
-    return dict(
+        if tracker is not None:
+            propagate(
+                scene,
+                settings,
+                seed,
+                lambda path: ledger.record(i, path),
+                absorber_callback=lambda path, meta: tracker.record(i, path, meta),
+            )
+        else:
+            propagate(scene, settings, seed, lambda path: ledger.record(i, path))
+    out = dict(
         model=MODEL,
         scene=snapshot,
         scene_sha256=_digest(snapshot),
@@ -127,3 +153,6 @@ def trace(scene: Scene, settings: Settings = Settings()) -> dict:
         "Zero sampled power does not establish extinction.",
         **ledger.result(),
     )
+    if tracker is not None:
+        out.update(tracker.result(ledger.families, scene.laser.power_w))
+    return out
