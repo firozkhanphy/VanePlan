@@ -1,6 +1,6 @@
 # Architecture for a precision optical bench
 
-**Decision record · updated 2026-12-30.** [STATUS.md](STATUS.md) distinguishes source work from releases. The laser trace and desktop sections describe implemented choices. The wider contracts remain proposals unless marked as accepted.
+**Decision record · updated 2027-01-02.** [STATUS.md](STATUS.md) distinguishes source work from releases. The laser trace and desktop sections describe implemented choices. The wider contracts remain proposals unless marked as accepted.
 
 ## What is settled
 
@@ -24,7 +24,10 @@ The primary workflow is standalone non-sequential stray-light simulation and baf
 - **Geometry policy.** Disk rims are included. An exactly parallel ray has no zero-thickness face crossing. Skip only the departing plane for the next straight segment, with no numerical path displacement. Reject a nearest disk contact at the origin or unresolved nearest-distance ties within 64 binary64 epsilons times the largest of 1 mm, the launch-point coordinate magnitudes at that step and the nearer distance. This guard assumes separated laboratory-scale optics. It cannot certify near-grazing contacts. The explicit `Absorber` adapter encloses a finite enabled Plate in a bounding sphere, queries the legacy closed segment through that sphere and converts fractional contact to mm. A start in plate material absorbs immediately. No shared geometry or profile code changes.
 - **Output.** `result.py` sums every terminal weight by physical sink, ordered history and detector bin. Representative paths retain vertices, parent IDs, directions and branch weights within one replicate. Full integrated values average the replicates and never depend on the display sample. Limits have separate power sinks. The two designs reuse identical sampling settings. The command and comparison live outside the solver. A future desktop worker can run this API against the same snapshot with existing cancellation and stale-result checks.
 
-## Desktop decisions · 2026-12-30
+## Desktop decisions · 2027-01-02
+
+- **Optical baffle editing.** `bench_explorer.BaffleEditor` builds an isolated draft with the existing analytical constructors. Apply commits one `Part` through the workbench history. `bench_jobs.TraceProject` preserves the [optical absorber union](docs/trace-profile-absorbers.md#snapshot-format-and-compatibility). The optional `components[].baffle_kind` in a desktop project only restores a preset when it reconstructs the exact stored body. Otherwise the editor exposes the stations. The hint never enters worker inputs or optical reports. Fitting or recentering imported profiles could move the solid.
+- **Display and participation.** `bench_view.BaffleDisplay` projects the actual station disks for the local preview and placed view. The section can stretch the axial scale for legibility. These are one-way views. Contact still uses the analytical absorber. Camera and guide state never filter a worker scene. A host viewport declares `supports_profiles` only when it can draw and pick these bodies. The editor and import guard use that capability before changing the project.
 
 - **Implemented in [#5](https://github.com/firozkhanphy/VanePlan/pull/5).** Sorting and filters map to stable indices within one sweep. The plot, table, inspector and preview share the candidate identity. Preview is geometry only. Apply edits the scene through history. CSV preserves solver order. Keep sampled zero hits distinct from positive estimates.
 - **Implemented in [#6](https://github.com/firozkhanphy/VanePlan/pull/6).** A reusable Qt-managed process per window runs the headless engine. Immutable job inputs and request numbers guard against stale results. Terminating the isolated process allows cancellation during a kernel call, with startup cost on the next job. Elapsed time and phase describe progress. Responsiveness and computation time are separate metrics.

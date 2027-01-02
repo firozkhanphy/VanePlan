@@ -13,7 +13,9 @@ vaneplan-desktop
 
 **Optical trace** opens on the editable folded mirror example. For a short demonstration, press **F5**, click **D2** in **Detectors**, then choose **Capture baseline → + Add → Black circular stop → Run & Trace**. Compare D2 scatter reduction with D1 unscattered throughput. Return to the example through **Project → Folded mirror example**.
 
-For existing bench JSON, use the **Optical trace** menu to open **Beam clearance** or **Prescribed diffuse transfer** in a separate window. These workflows retain their prescribed beams, emitters, receivers and units. Optical trace requires its own laser. Profile baffles and noncircular plates cannot be edited in this workspace. An unsupported import leaves your open experiment in place.
+For a finite bore, choose **+ Add → Design baffle…**. The [baffle walkthrough](#design-a-baffle) starts with the same folded mirror. **Open** accepts optical projects, single run reports and [optical snapshots with profile absorbers](trace-profile-absorbers.md). Noncircular Plates remain unsupported. An invalid or unsupported import leaves your experiment in place.
+
+For existing bench JSON, use the **Optical trace** menu to open **Beam clearance** or **Prescribed diffuse transfer** in a separate window. These workflows retain their prescribed beams, emitters, receivers and units. Legacy `vaneplan.bench/2` files containing baffles still require the bench CLI. Optical trace requires its own laser.
 
 ## Rebuild it from blank
 
@@ -32,7 +34,7 @@ Save (Ctrl+S) and reopen (Ctrl+O). The project stores stable IDs, display names,
 
 ### Aim and inspect
 
-- Positions refer to surface centers and the stop midplane. At zero rotation, local U, V and N point along world +Y, +Z and +X. Rotate first about world +Z (azimuth), then about the resulting −U (elevation), then about N (roll, U toward V). At a vertical normal, several angle triples describe the same frame. Check U, V and N in **Properties**. Roll sets the map axes.
+- XYZ locates a surface center, a Plate midplane center or a profile's local origin at z = 0. At zero rotation, local U, V and N point along world +Y, +Z and +X. Rotate first about world +Z (azimuth), then about the resulting −U (elevation), then about N (roll, U toward V). At a vertical normal, several angle triples describe the same frame. Check U, V and N in **Properties**. Roll sets the map axes.
 - N is the laser launch direction and points out of a mirror or detector front. The mirror absorbs each face's remainder. Each face requires nonnegative fractions with sum at most one. A detector terminates both sides and records only front incidence. The waist is a 1/e² intensity radius. Positive waist position is downstream of launch. The displayed Gaussian radius is computed at launch. Linear polarization is metadata only.
 - Click a component or label, drag to orbit, right-drag to pan and scroll to zoom. Double-click or press **Fit** to recenter. Use **Measure from selection** for center distance and angle between normals. L to M and M to D1 each measure 100 mm. The dashed laser axis is a construction guide. The viewport draws finite outlines, with a schematic detector grid capped at 16 divisions. The **Detector map** uses the actual pixel count.
 
@@ -63,6 +65,68 @@ These are sample estimates for the stated inputs. The [higher-order reference](o
 **Compare** shows both scene hash prefixes. It requires the same source, mirrors, detectors, engine, settings and scramble schedule, with only stop changes and no power lost to interaction caps. For baseline and current replicate powers A and B in the same detector channel, throughput is `r = mean(B) / mean(A)` and scatter reduction is `1 − r`. The first-order paired SE is `sd(B − r A) / (sqrt(n) mean(A))` using sample standard deviation. The UI withholds ratios for no hits in either run or a weak denominator (baseline mean at most twice its estimated SE, a screening heuristic). One scramble gives only a point estimate.
 
 **Power ledger** separates detected, absorbed, escaped and interaction-limited power and shows the maximum absolute balance residual across scrambles. Check the warnings for inactive backs, undersampling and truncation. This geometric model allows one scatter generation. It does not predict coherent coupling, diffraction or interferometer noise.
+
+## Design a baffle
+
+Start with the folded mirror **without** a stop. Run it and capture the baseline. Choose **+ Add → Design baffle…**. Keep the default cylindrical bore for the first run. For an existing stop, select its material, label or tree entry and choose **Properties → Edit baffle…**. The ID stays fixed when you edit the name, shape or pose.
+
+![Double bevel with a 0.5 mm land, two 1.75 mm bevels and a rotatable bore preview](baffle-editor.png)
+
+| Bore type | What to set, in mm |
+| --- | --- |
+| Circular Plate stop | Bore radius and thickness. Zero thickness gives an annular sheet. **+ Add → Black circular stop** still creates it directly. |
+| Cylindrical bore | One radius and positive thickness. |
+| Conical bore | Independent entrance and exit radii. Use **Reverse bore** to test the opposite taper. |
+| Single bevel | Bore radius, larger mouth radius, bevel length along the axis and which face opens out. |
+| Double bevel | Two mouth radii and a finite central land at the bore radius. The two bevels split the remaining length equally. |
+| Knife edge | Bore and mouth radii, bevel side or both faces, and a positive edge thickness. This is the axial length of the narrowest part. |
+| Custom stations | Two to 256 pairs of local z and bore radius. Use for unequal bevel lengths, multiple tapers or an offset body. |
+
+**Reading the section.** Hatched material absorbs. The aperture is open and its rim belongs to the material. Local +z follows N from the entrance (minimum z) to the exit (maximum z). These are fixed face names, even if a ray arrives from the exit side. In this example N points from M toward D2. The section labels its axial magnification. Choose **Equal scale** to judge slopes. Drag horizontally in the local 3D preview, or select **Entrance**, **Oblique** or **Exit**. Dashed rings show hidden stations. These camera controls leave the pose unchanged.
+
+**Editing the profile.** Changing presets proposes new dimensions. To keep the current finite bore, choose **Edit as custom profile**. Select a row to highlight its mirrored points in the section. **+ Station** inserts a point halfway to the next row. From the last row it extends the body by the preceding spacing. **Remove** deletes the selected row. Use strictly increasing z and radii strictly between zero and the constant outer radius. The solver interpolates the radius linearly between rows. Invalid input clears the drawing and disables acceptance until corrected.
+
+![Custom profile with the station at z = −1 mm and radius 1.5 mm selected](baffle-section.png)
+
+**Position and reversal.** The axial origin can lie outside the material. For stations at z = 50 and 54 mm, the faces lie at XYZ + 50 N and XYZ + 54 N. **Measure from selection** uses the origins when a profile is involved. Optical snapshots open as custom stations. Centered presets are unavailable while the axial limits are asymmetric about zero. **Reverse bore** reflects the station sequence about the midpoint of the two faces, preserving their z limits, the origin and the pose. Use azimuth, elevation and roll to rotate the part in the lab.
+
+**What participates in the trace.** Every stop in this Optical trace component list is physically present. **Guides** changes construction lines only. **Cancel** discards the dialog draft. **Add baffle** or **Apply baffle** commits a change in one undo step, invalidates the previous calculation and clears stale paths, measurements and maps. Move a duplicate before tracing. **Delete** removes the selected stop from the worker scene. **Undo** restores the geometry. Press F5 after each change. Save the project to keep names, poses and stations.
+
+The viewport projects the placed geometry and overlays a retained path in red up to the first diffuse event and green thereafter. A projected overlap does not determine contact. Only the analytical solid is used for tracing. Path width and the number of examples do not measure power.
+
+## Folded mirror verification
+
+Use the 1 W, 1064 nm, 2 mm waist laser and mirror above, both 16 × 16 detectors, Gaussian order 15, eight scrambles of 32,768 launches, seed 17 and a four-reflection cap. Set outer radius 20 mm, XYZ = (75, 0, 25) mm and angles (180°, 45°, 0°). Finite bodies span local z = −2 to +2 mm. Keep the same samples for all runs. For the last row, move only X to 175 mm on the cylindrical profile. The table gives means ± one sampling standard error across scrambles. All observed D2 hits were first scatter.
+
+| Active geometry, dimensions in mm | D2 hits | D2 scattered (µW) | Total absorbed (mW) |
+| --- | ---: | ---: | ---: |
+| No stop | 2,579 | 9.838104 ± 0.033598 | 9.000000 |
+| Plate, R2, thickness 0 | 407 | 1.552582 ± 0.040551 | 9.119755 |
+| Plate, R2, thickness 4 | 364 | 1.388550 ± 0.039957 | 9.130955 |
+| Cylinder, R2 | 364 | 1.388550 ± 0.039957 | 9.130955 |
+| Cone, R2 → R4 | 455 | 1.735687 ± 0.038876 | 9.130608 |
+| Cone, R4 → R2 | 364 | 1.388550 ± 0.039957 | 9.130955 |
+| Double bevel, R4 → R2 → R4, land 0.5 | 398 | 1.518250 ± 0.033505 | 9.130825 |
+| Custom (−2, 6), (−1, 1.5), (0.75, 1.5), (2, 3) | 213 | 0.812531 ± 0.028800 | 9.131531 |
+| Cylinder, R2, moved to X = 175 | 2,579 | 9.838104 ± 0.033598 | 9.000000 |
+
+Across all rows D1 unscattered power was 0.990000 W with 262,144 hits and zero observed scramble spread. D1 total was 0.990007019 W ± 28.254 nW with 263,984 hits. The 4 mm Plate and cylinder produced identical detector records. The screenshot compares the custom design to the unobstructed baseline.
+
+![Custom stop in the folded experiment, a recorded path to D2, the measured pixel powers and paired comparison](baffle-experiment.png)
+
+### Check physical participation
+
+For the following three traces, save each project, export the run, reopen the project and run again. Compare `scene.surfaces`, `scene_sha256`, `detectors` and `accounting` in the exports. The scene digest identifies serialized inputs, including IDs and the geometry representation. It does not identify sampling settings. These digests use the default example and baffle ID B.
+
+| Worker scene | Scene SHA-256 |
+| --- | --- |
+| B absent from surfaces | `c5e35d7db2548a3b3519dfeed30806d47ff3fe38928bef65daf19a9b723aabae` |
+| B present, cylindrical profile at X = 75 mm | `14a1e95bde4a20d059c3cabf892045f286d1d24702749c272d9c671a0f63f2cd` |
+| B still present at X = 175 mm | `c29bff917026985cdf30c2b996b01fad92ccad00fba02398b2ac9877d2136956` |
+
+At X = 75 mm the terminal family ending at B with event `absorb` carried 130.955 ± 0.096 µW over 34,329 branches. Total absorption was 9.130955 ± 0.000096 mW including the mirror. B also absorbed rays that would have missed D2. Use **Compare** for the paired D2 reduction of 85.886% ± 0.419 percentage points. At X = 175 mm no sampled branch ended at B, so there is no B family SE. The detector maps and energy ledger matched the absent run, including 9 mW total absorption with zero observed spread. This does not rule out unsampled events.
+
+With the desktop dependencies installed, run `python -m unittest -v test_baffle_editor test_desktop_trace`. The tests inspect the actual queued input, compare complete reports with separately constructed headless scenes and check save, reopen and retrace for the three configurations. This checks desktop parity with the [existing absorption model](trace-profile-absorbers.md). It does not establish hardware performance.
 
 ## Save a result and replay
 
