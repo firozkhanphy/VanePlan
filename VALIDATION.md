@@ -59,6 +59,8 @@ The automated sampler checks use eight order-14 replicates and require over 100 
 
 ## Optical desktop profile regression
 
+The [technical workstation checks](docs/design/IMPLEMENTATION.md) run with `python -m unittest -v test_technical_view`. Exercise the installed `vaneplan-desktop --smoke-test` and `vaneplan-desktop --classic --smoke-test` outside the checkout. The default launcher starts the horizontal bench. Choose **Experiment → Folded mirror** for the three-scene regression below. Compare exclusion with deletion and verify that hiding an included stop keeps its worker scene and results. Check sightline depths and picking against analytical solids, including rolled, translated profiles and both taper directions. Only tests use the analytical query as a rendering oracle.
+
 Install the desktop extra and run `python -m unittest -v test_baffle_editor test_desktop_trace test_profile_absorbers` with `QT_QPA_PLATFORM=offscreen`. Follow the [folded mirror verification](docs/desktop-trace.md#folded-mirror-verification) for dimensions, seeds, sample errors, absorption, scene digests and screenshots. This checks integration with the existing headless reference.
 
 - Inspect the scene actually submitted to the worker. Compare the full result with `optical_trace.trace` on a separately constructed scene at identical settings. The 4 mm Plate and cylinder should agree on detector data despite distinct snapshots. Reversing the cone changes D2 in this fixture.

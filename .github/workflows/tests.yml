@@ -31,3 +31,11 @@ jobs:
         shell: cmd
       - run: .\.venv\Scripts\python.exe -m unittest -v
       - run: .\.venv\Scripts\vaneplan-bench.exe --order 10
+      - name: Smoke test installed workstation and classic fallback outside the checkout
+        shell: pwsh
+        run: |
+          $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+          Set-Location $env:RUNNER_TEMP
+          & $python -m technical_view --smoke-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -m technical_view --smoke-test --classic

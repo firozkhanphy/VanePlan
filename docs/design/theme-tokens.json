@@ -1,0 +1,53 @@
+{
+  "name": "VanePlan Technical Light",
+  "status": "proposed implementation defaults for the sole original visual reference; not exact sampled colors; red and green optical paths are an explicit implementation exception",
+  "ui": {
+    "window": "#F2F4F7",
+    "panel": "#FAFBFC",
+    "input": "#FFFFFF",
+    "toolbar": "#EDF0F4",
+    "border": "#B8C0CA",
+    "separator": "#D3D9E1",
+    "text": "#172332",
+    "secondaryText": "#4E5B6A",
+    "disabledText": "#788391",
+    "primaryAction": "#0754B8",
+    "primaryActionText": "#FFFFFF",
+    "selectionBackground": "#D8E9FC",
+    "selectionText": "#173D75",
+    "focusOutline": "#145DBD",
+    "errorText": "#A82020",
+    "warningText": "#825100",
+    "successText": "#22662F"
+  },
+  "viewport": {
+    "background": "#FCFDFE",
+    "grid": "#E2E6EB",
+    "outline": "#343B43",
+    "innerEdge": "#737C87",
+    "lightSurface": "#E4E7EA",
+    "midSurface": "#B4BDC5",
+    "darkSurface": "#6E7883",
+    "absorber": "#353A42",
+    "selectionOutline": "#145DBD",
+    "unscatteredPath": "#D71920",
+    "scatteredPath": "#16852B",
+    "constructionGuide": "#7C858F",
+    "unscatteredStrokeLogicalPx": 2.5,
+    "scatteredStrokeLogicalPx": 1.0,
+    "selectedScatteredStrokeLogicalPx": 2.0,
+    "constructionStrokeLogicalPx": 1.0
+  },
+  "density": {
+    "baseFontFamily": "Segoe UI",
+    "baseFontSizeLogicalPx": 13,
+    "smallFontSizeLogicalPx": 12,
+    "controlMinHeightLogicalPx": 26,
+    "rowHeightLogicalPx": 24,
+    "borderWidthLogicalPx": 1,
+    "cornerRadiusLogicalPx": 2,
+    "smallGapLogicalPx": 4,
+    "mediumGapLogicalPx": 8,
+    "sectionGapLogicalPx": 12
+  }
+}

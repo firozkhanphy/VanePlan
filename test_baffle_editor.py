@@ -21,10 +21,84 @@ def folded_stop(profile, center=(75, 0, 25), angles=(180, 45, 0)):
     return optical.Absorber("B", ProfileBaffle("Stop", center, profile, *angles))
 
 
+class BaffleFixture:
+    """Common profile dialog and worker assertions for both desktop windows."""
+
+    def dialog(self, configure, *, new=True, apply=True):
+        """Drive the real modal editor, surfacing assertion failures outside Qt callbacks."""
+        from PySide6.QtCore import QTimer
+
+        w = self.w
+        errors = []
+
+        def interact():
+            d = self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(d, self.ui.BaffleEditor)
+                configure(d)
+                if apply:
+                    self.assertTrue(d.save.isEnabled(), d.feedback.text())
+                    d.save.click()
+            except Exception as e:
+                errors.append(e)
+            finally:
+                if d is not None and d.isVisible():
+                    d.reject()
+
+        QTimer.singleShot(0, interact)
+        if new:
+            w.baffle_action.trigger()
+        else:
+            w.inspector.design.click()
+        if errors:
+            raise errors[0]
+
+    def choose(self, d, key):
+        d.mode.setCurrentIndex(d.mode.findData(key))
+        self.assertEqual(d.kind, key)
+
+    def verify_trace(self, stop=None):
+        w = self.w
+        scene = experiment()
+        if stop is not None:
+            scene = optical.Scene(scene.laser, (*scene.surfaces, stop))
+        self.assertEqual(w.project.settings, optical.Settings(order=15, replicates=8, seed=17))
+        w.run_button.click()
+        active = w.jobs.current
+        self.assertIsNotNone(active)
+        self.assertEqual(optical.scene_from_snapshot(json.loads(active.scene)), scene)
+        idle(w)
+        self.assertEqual(w.result["scene"], json.loads(active.scene))
+        self.assertEqual(w.result, optical.trace(scene, w.project.settings))
+        self.assertAlmostEqual(w.result["detectors"]["D1"]["by_scatter_order"][0]["power_w"], 0.99)
+        return w.result
+
+    def assert_cleared(self):
+        w = self.w
+        self.assertIsNone(w.result)
+        self.assertIsNone(w.view.path)
+        self.assertIsNone(w.maps.data)
+        self.assertIsNone(w.results.run)
+        self.assertFalse(w.results.isVisible())
+        self.assertIsNone(w.jobs.current)
+
+    def reopen(self, filename, run):
+        w = self.w
+        w.save_as(filename)
+        self.assertEqual(json.loads(filename.read_text())["scene"], run["scene"])
+        w.blank()
+        with patch.object(self.ui.QFileDialog, "getOpenFileName", return_value=(str(filename), "")):
+            w.open()
+        self.assert_cleared()
+        w.run()
+        idle(w)
+        self.assertEqual(w.result, run)
+
+
 @unittest.skipUnless(
     importlib.util.find_spec("PySide6"), "Install the desktop extra to exercise Qt"
 )
-class BaffleDesktop(unittest.TestCase):
+class BaffleDesktop(BaffleFixture, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -96,76 +170,6 @@ class BaffleDesktop(unittest.TestCase):
         self.assertEqual(w.result, report)
         draft = replace(project, parts=(project.part("B"),))
         self.assertEqual(self.ui.TraceProject.read(draft.document()), draft)
-
-    def dialog(self, configure, *, new=True, apply=True):
-        """Drive the real modal editor, surfacing assertion failures outside Qt callbacks."""
-        from PySide6.QtCore import QTimer
-
-        w = self.w
-        errors = []
-
-        def interact():
-            d = self.app.activeModalWidget()
-            try:
-                self.assertIsInstance(d, self.ui.BaffleEditor)
-                configure(d)
-                if apply:
-                    self.assertTrue(d.save.isEnabled(), d.feedback.text())
-                    d.save.click()
-            except Exception as e:
-                errors.append(e)
-            finally:
-                if d is not None and d.isVisible():
-                    d.reject()
-
-        QTimer.singleShot(0, interact)
-        if new:
-            w.baffle_action.trigger()
-        else:
-            w.inspector.design.click()
-        if errors:
-            raise errors[0]
-
-    def choose(self, d, key):
-        d.mode.setCurrentIndex(d.mode.findData(key))
-        self.assertEqual(d.kind, key)
-
-    def verify_trace(self, stop=None):
-        w = self.w
-        scene = experiment()
-        if stop is not None:
-            scene = optical.Scene(scene.laser, (*scene.surfaces, stop))
-        self.assertEqual(w.project.settings, optical.Settings(order=15, replicates=8, seed=17))
-        w.run_button.click()
-        active = w.jobs.current
-        self.assertIsNotNone(active)
-        self.assertEqual(optical.scene_from_snapshot(json.loads(active.scene)), scene)
-        idle(w)
-        self.assertEqual(w.result["scene"], json.loads(active.scene))
-        self.assertEqual(w.result, optical.trace(scene, w.project.settings))
-        self.assertAlmostEqual(w.result["detectors"]["D1"]["by_scatter_order"][0]["power_w"], 0.99)
-        return w.result
-
-    def assert_cleared(self):
-        w = self.w
-        self.assertIsNone(w.result)
-        self.assertIsNone(w.view.path)
-        self.assertIsNone(w.maps.data)
-        self.assertIsNone(w.results.run)
-        self.assertFalse(w.results.isVisible())
-        self.assertIsNone(w.jobs.current)
-
-    def reopen(self, filename, run):
-        w = self.w
-        w.save_as(filename)
-        self.assertEqual(json.loads(filename.read_text())["scene"], run["scene"])
-        w.blank()
-        with patch.object(self.ui.QFileDialog, "getOpenFileName", return_value=(str(filename), "")):
-            w.open()
-        self.assert_cleared()
-        w.run()
-        idle(w)
-        self.assertEqual(w.result, run)
 
     def test_absent_intercepting_and_clear_are_physical_worker_scenes(self):
         w = self.w
