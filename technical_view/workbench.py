@@ -18,11 +18,12 @@ from PySide6.QtWidgets import (
 
 from bench_desktop import TraceWindow
 from bench_jobs import Part, TraceProject
-from optical_trace import Absorber, Settings
+from optical_trace import Absorber, Detector, Settings
 
 from .example import drawing_bench
+from .footprint import FootprintDialog, MapFootprint
 from .icons import icon
-from .readout import Overview, sample_note
+from .readout import FootprintResults, Overview, sample_note
 from .records import RayInspector, StopTrial, pixel_label, route
 from .theme import UI, stylesheet
 from .viewport import TechnicalView
@@ -63,6 +64,8 @@ class Workbench(TraceWindow):
         self.overview = Overview()
         self.overview.pathPicked.connect(self.show_family)
         self.results.layout().addWidget(self.overview, 1)
+        self.footprint = FootprintResults()
+        self.results.layout().addWidget(self.footprint, 1)
         self.summary = self.results.tabs.addTab("Overview")
         self.results.tabs.currentChanged.connect(self.sync_tabs)
         self.side.setTabText(0, "Inspector")
@@ -174,6 +177,8 @@ class Workbench(TraceWindow):
         bar.addSeparator()
         settings = action("Trace", "Settings…", self.configure)
         bar.addAction(settings)
+        self.footprint_action = action("Analysis", "Footprint…", self.edit_footprint)
+        bar.addAction(self.footprint_action)
         action("Experiment", "Horizontal bench + stop", self.horizontal)
         action("Experiment", "Folded mirror", self.example)
         self.menu["Experiment"].addSeparator()
@@ -255,10 +260,25 @@ class Workbench(TraceWindow):
 
     def properties_panel(self):
         panel = super().properties_panel()
+        self.overlay = MapFootprint(self.maps.map)
+        self.edit_region = QPushButton("Set detector footprint…")
+        self.edit_region.clicked.connect(self.edit_footprint)
+        panel.layout().insertWidget(1, self.edit_region)
         self.sampling = QLabel()
         self.sampling.setWordWrap(True)
         self.maps.layout().insertWidget(1, self.sampling)
         return panel
+
+    def edit_footprint(self):
+        if not self.apply():
+            return
+        dialog = FootprintDialog(self, self.project)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted and dialog.draft is not None and dialog.draft != self.project:
+            region = dialog.draft.overlap
+            self.commit(dialog.draft, region.detector_id if region else self.selection)
+            self.statusBar().showMessage("Footprint changed. Run Trace (F5) to recalculate.")
 
     def viewport_panel(self):
         panel = QWidget()
@@ -314,6 +334,14 @@ class Workbench(TraceWindow):
 
     def select(self, uid, force=False, paths=True):
         super().select(uid, force, paths)
+        region = self.project.overlap
+        part = self.project.part(self.selection)
+        self.edit_region.setVisible(bool(region or (part and isinstance(part.optic, Detector))))
+        self.edit_region.setText(
+            f"{region.detector_id}   ·   R {region.radius_mm:g} mm   ·   Edit footprint…"
+            if region
+            else "Set detector footprint…"
+        )
         self.describe_state()
         for key, editor in self.inspector.fields.items():
             if key in ("X", "Y", "Z", "Azimuth", "Elevation", "Roll"):
@@ -456,11 +484,13 @@ class Workbench(TraceWindow):
 
     def invalidate(self):
         super().invalidate()
+        self.overlay.show_region(None)
         self.view.set_result(None)
         self.toggle.setEnabled(False)
         self.records.setEnabled(False)
         if hasattr(self, "overview"):
             self.overview.populate(None)
+            self.footprint.clear()
 
     def toggle_results(self):
         if self.result:
@@ -470,14 +500,20 @@ class Workbench(TraceWindow):
 
     def sync_tabs(self):
         active = self.results.tabs.currentIndex() == self.summary
+        measuring = bool(
+            self.result and self.project.overlap and self.results.tabs.currentIndex() == 2
+        )
         self.overview.setVisible(active)
-        self.results.info.setVisible(not active)
-        self.results.table.setVisible(not active)
+        self.footprint.setVisible(measuring)
+        self.results.info.setVisible(not active and not measuring)
+        self.results.table.setVisible(not active and not measuring)
         if active and self.result:
             self.overview.populate(self.result, self.results.baseline, self.results.uid)
 
     def display_detector(self, uid, paths):
         super().display_detector(uid, paths)
+        region = self.project.overlap
+        self.overlay.show_region(region if region and region.detector_id == uid else None)
         self.sampling.setText(sample_note(self.result["detectors"][uid]))
         self.sync_tabs()
         if paths:
@@ -538,6 +574,21 @@ class Workbench(TraceWindow):
         self.reset_path.setEnabled(bool(example) or self.view.suppress_paths)
         self.all_action.setEnabled(self.reset_path.isEnabled())
 
+    def show_footprint(self):
+        self.footprint.populate(
+            self.result,
+            self.project.science_detector_id,
+            self.overlap_comparison,
+            self.overlap_issue,
+        )
+        self.results.tabs.setCurrentIndex(2)
+        self.sync_tabs()
+
+    def capture(self):
+        super().capture()
+        if self.result and self.project.overlap:
+            self.show_footprint()
+
     def completed(self, job, report):
         old = self.selection
         super().completed(job, report)
@@ -550,11 +601,15 @@ class Workbench(TraceWindow):
             self.all_paths()
         else:
             self.highlight(None, "No retained path samples. See results for detector totals.")
-        if old and old not in report["detectors"]:
-            self.select(old)
-        if self.width() >= 1200 and report["detectors"]:
-            self.results.tabs.setCurrentIndex(self.summary)
+        self.results.tabs.setTabText(2, "Footprint" if job.overlap else "Compare")
+        if job.overlap:
+            self.show_footprint()
         else:
-            self.sync_tabs()
+            if old and old not in report["detectors"]:
+                self.select(old)
+            if self.width() >= 1200 and report["detectors"]:
+                self.results.tabs.setCurrentIndex(self.summary)
+            else:
+                self.sync_tabs()
         h = min(255, max(210, self.middle.height() - 500))
         self.middle.setSizes([self.middle.height() - h, h])

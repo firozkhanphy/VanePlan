@@ -256,6 +256,21 @@ Near-tangency clipping stability (`R_det = 10 mm`, center `(u, 0)` mm; Sterbenz-
 | `r = 0.01, u = 10.0099999` | `-4.416203e-6` | `1.897082292387855e-8` | `1.89708229239e-8` | `2.15e-20` |
 | `r = 0.0001, u = 10.0000999999` | `2.416288` | `6.002099591617129e-10` | `6.00209959162e-10` | `2.87e-22` |
 
+### Desktop spatial overlap
+
+Run `python -m unittest -v test_desktop_overlap test_spatial_overlap` with the desktop extra and `QT_QPA_PLATFORM=offscreen`. The [workstation recipe](docs/desktop-trace.md#compare-a-physical-footprint) uses the real worker and compares complete reports to separately invoked forward traces with `baffle_diagnostics=True`. Worker parity checks integration. The [point-source integral](#independent-d2-references) supplies an independent physical reference for the thin aperture only.
+
+All cases below use eight scrambles, seed 17, one example per family and D1 science. Values are inside scatter ± one scramble-based SE in µW, with hit counts. Decreases use paired baseline minus current samples. D1 unscattered ratios were 1.0.
+
+| Scene and launch | Order | Mask radius | Baseline | Current | Decrease |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Horizontal Gaussian, S1 excluded → included | 15 | 3 mm | 0.122070 ± 0.014127 (32) | 0.057220 ± 0.013448 (15) | 0.064850 ± 0.013448 |
+| Folded point, absent → thin R2 opening | 12 | 3 mm | 0.854492 ± 0.079914 (28) | 0.854492 ± 0.079914 (28) | 0, SE unavailable |
+| Folded point, absent → thin R2 opening | 12 | 5 mm | 2.563477 ± 0.216408 (84) | 1.647949 ± 0.110636 (54) | 0.915527 ± 0.158154 |
+| Folded Gaussian, absent → R2 bore, 4 mm thick | 15 | 5 mm | 2.452850 ± 0.012815 (643) | 1.354218 ± 0.043899 (355) | 1.098633 ± 0.047907 |
+
+D2 stayed R11 horizontally and R10 in both folded tests. The first three comparisons flag weak baseline support. The thin-stop point controls agree within one observed SE with 0.898383 µW at R3 and 2.487562 → 1.594896 µW at R5. Moving the Gaussian cylinder from X = 75 to 175 mm restored every absent-case overlap replicate. Equal samples give no physical guarantee.
+
 ## V5 · Future physics and CAD gates
 
 These are proposed acceptance problems. The v0.3.0 bench cannot execute them.

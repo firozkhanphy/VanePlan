@@ -2046,7 +2046,10 @@ class TraceWindow(QMainWindow):
     def delete(self):
         region = self.project.overlap
         if region and self.selection in (region.detector_id, self.project.science_detector_id):
-            self.warn("Change or disable the footprint before deleting a measurement detector.")
+            self.warn(
+                "Change or disable the footprint in the technical workstation "
+                "before deleting a measurement detector."
+            )
             return
         parts = tuple(p for p in self.project.parts if p.id != self.selection)
         self.commit(replace(self.project, parts=parts), parts[-1].id if parts else None)
@@ -2136,7 +2139,7 @@ class TraceWindow(QMainWindow):
         self.middle.setSizes([max(265, self.middle.height() - 211), 211])
         self.side.setTabEnabled(1, bool(report["detectors"]))
         if report["detectors"]:
-            uid = next(
+            uid = job.overlap.detector_id if job.overlap else next(
                 k
                 for k in (self.selection, self.last_detector, self.results.uid)
                 if k in report["detectors"]
@@ -2145,17 +2148,21 @@ class TraceWindow(QMainWindow):
         else:
             self.results.render()
             self.highlight(None, "No detector selected.")
-        notes = list(report["diagnostics"])
-        if job.settings.replicates < 8:
-            notes.append(
-                "Use at least eight scrambles for uncertainty. SE is unavailable with one."
-            )
-        if notes:
-            self.notice.setText("   ·   ".join(notes))
-            self.notice.show()
+        self.update_trace_notice()
         self.statusBar().showMessage(
             f"Complete   ·   Scene {report['scene_sha256'][:9]}   ·   {self.activity.elapsed.text()}   ·   Physical power only. Zero sampled hits cannot establish extinction."
         )
+
+    def update_trace_notice(self):
+        notes = list(self.result["diagnostics"])
+        if self.overlap_issue:
+            notes.append("Comparison blocked. " + self.overlap_issue)
+        if self.result["settings"]["replicates"] < 8:
+            notes.append(
+                "Use at least eight scrambles for uncertainty. SE is unavailable with one."
+            )
+        self.notice.setText("   ·   ".join(notes))
+        self.notice.setVisible(bool(notes))
 
     def highlight(self, example, caption):
         self.view.path = example
@@ -2225,6 +2232,7 @@ class TraceWindow(QMainWindow):
             self.reference = json.dumps(self.run_snapshot(), allow_nan=False)
             self.reference_id = self.result["scene_sha256"][:9]
             self.results.baseline = self.matched_baseline()
+            self.update_trace_notice()
             self.results.pin.setText("Replace baseline")
             self.results.tabs.setCurrentIndex(2)
             self.results.render()
