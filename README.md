@@ -17,7 +17,11 @@ python -m pip install .
 python -m optical_trace --output comparison.json
 ```
 
-The example is synthetic. The installed command is `vaneplan-trace`. In the source desktop, [build the optical experiment and design a baffle](docs/desktop-trace.md#design-a-baffle) with **Optical trace → + Add → Design baffle…**. Compare a cylinder, cone, bevel, finite knife edge or custom bore against a captured baseline. Existing bench files use the separate prescribed diffuse transfer and beam clearance workflows.
+The example is synthetic. The installed command is `vaneplan-trace`. In the [technical workstation](docs/desktop-trace.md) choose **Experiment → Folded mirror**, run the trace and capture a baseline. Use **+ Add → Design baffle…** to compare a cylinder, cone, bevel, finite knife edge or custom bore. The Trace column controls physical participation. Hiding a drawing leaves the simulation unchanged.
+
+![Desktop technical drawing with actual paths, two detectors and a matched stop comparison](docs/design/screenshots/workstation.png)
+
+For the previous optical window run `vaneplan-desktop --classic`. Prescribed diffuse transfer and beam clearance are available under **Experiment**. The v0.3.0 download predates these optical workspaces.
 
 ## Start with the optical bench
 
@@ -29,6 +33,8 @@ The example is synthetic. The installed command is `vaneplan-trace`. In the sour
 python -m pip install ".[desktop]"
 vaneplan-desktop
 ```
+
+For the sweep below, choose **Experiment → Prescribed diffuse transfer** in the current source build. The v0.3.0 desktop opens directly on that bench.
 
 1. Select **Aperture 1**. Open **Baffle sweep**, tick **Match area** and choose **Sweep**. The initial grid tests 171 combinations of angle, shape and size.
 2. In the [interactive baffle explorer](docs/baffle-explorer.md) on the source branch, select a point or row, inspect **Preview in 3D** and choose **Apply design** for a clear candidate. The v0.3.0 download uses **Apply row**. Check **Beam clearance** for both legs and **Light transfer** for receiver power. Increase **Samples** before comparing weak signals.

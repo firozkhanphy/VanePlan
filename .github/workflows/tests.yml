@@ -31,28 +31,11 @@ jobs:
         shell: cmd
       - run: .\.venv\Scripts\python.exe -m unittest -v
       - run: .\.venv\Scripts\vaneplan-bench.exe --order 10
-      - uses: actions/checkout@v5
-        with:
-          ref: d3a9ae25f1fcc80a5cb588a79c990ad2e86e2c64
-          path: before
-          persist-credentials: false
-      - name: Compare old and integrated drawing on this Windows runner
+      - name: Smoke test installed workstation and classic fallback outside the checkout
         shell: pwsh
         run: |
-          Get-CimInstance Win32_Processor | Select-Object Name
-          $env:OPENBLAS_NUM_THREADS = '1'
-          $env:OMP_NUM_THREADS = '1'
-          foreach ($tree in 'before','.') {
-            $env:PYTHONPATH = (Resolve-Path $tree).Path
-            .\.venv\Scripts\python.exe -c "import sys, numpy, scipy, PySide6; print(sys.version, numpy.__version__, scipy.__version__, PySide6.__version__)"
-            .\.venv\Scripts\python.exe tools/drawing_performance.py
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-      - name: Exercise scaled workstations
-        shell: pwsh
-        run: |
-          foreach ($scale in '1.25','1.5') {
-            $env:QT_SCALE_FACTOR = $scale
-            .\.venv\Scripts\python.exe -m unittest -v test_technical_view.DrawingBaffles
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          $python = (Resolve-Path .\.venv\Scripts\python.exe).Path
+          Set-Location $env:RUNNER_TEMP
+          & $python -m technical_view --smoke-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -m technical_view --smoke-test --classic

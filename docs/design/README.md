@@ -1,6 +1,6 @@
 # VanePlan visual design handoff
 
-Status: the maintainer has selected the original blue-and-white mockup as the sole visual reference. The package defines the design direction, not a software build, measured performance, or a request to change scientific models.
+The maintainer selected the original blue-and-white mockup as the sole visual reference. The [implementation handoff](IMPLEMENTATION.md) describes the integrated workstation, operational controls, measured performance and remaining verification. The [screenshots](screenshots/) are captures of the running application.
 
 ## Authoritative reference
 
